@@ -10,6 +10,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 import { createServer, VERSION } from "../src/index.js";
 import { fixture, installFetch } from "./helpers/harness.mjs";
+import { writeGif } from "./helpers/gif-writer.mjs";
 
 const ARTICLE_URL = "https://example.com/blog/no-headless";
 const ARTICLE_HTML = fixture("generic-article.html");
@@ -19,7 +20,7 @@ const DC_LIST_URL = "https://gall.dcinside.com/board/lists/?id=programming";
 const DC_IMAGE_URL = "https://dcimg4.dcinside.co.kr/viewimage.php?id=programming&no=1234567&file=post.png";
 const PNG_1X1 = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
 
-const EXPECTED_TOOLS = ["perplexity_search", "perplexity_fetch", "perplexity_fetch_many", "perplexity_search_fetch"];
+const EXPECTED_TOOLS = ["perplexity_search", "perplexity_fetch", "perplexity_fetch_image", "perplexity_fetch_many", "perplexity_search_fetch"];
 
 async function connect() {
   const server = createServer("pplx-test");
@@ -33,7 +34,7 @@ function textOf(result) {
   return (result.content || []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
 }
 
-test("mcp: all four tools are advertised with input and output schemas", async () => {
+test("mcp: all five tools are advertised with input and output schemas", async () => {
   const { client, close } = await connect();
   try {
     const { tools } = await client.listTools();
@@ -140,6 +141,27 @@ test("mcp: DCinside content images attach automatically with source metadata", a
     await close();
     stub.restore();
   }
+});
+
+test("mcp: perplexity_fetch_image returns GIF sheets, originals, stills, and failures", async () => {
+  const GIF_URL = "https://example.com/animated.gif";
+  const HTML_URL = "https://example.com/not-image";
+  const palette = Uint8Array.of(0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255);
+  const gif = writeGif({ width: 4, height: 4, globalPalette: palette, frames: [1, 2, 3].map((index) => ({ width: 4, height: 4, indices: new Uint8Array(16).fill(index), delayCs: 10 })) });
+  const stub = installFetch([
+    { url: GIF_URL, body: gif, headers: { "content-type": "image/gif" } },
+    { url: DC_IMAGE_URL, body: PNG_1X1, headers: { "content-type": "image/png" } },
+    { url: HTML_URL, body: "<html>no</html>", headers: { "content-type": "text/html" } },
+  ]);
+  const { client, close } = await connect();
+  try {
+    const sheet = await client.callTool({ name: "perplexity_fetch_image", arguments: { urls: [GIF_URL, DC_IMAGE_URL, HTML_URL] } });
+    assert.deepEqual(sheet.content.filter((block) => block.type === "image").map((block) => block.mimeType), ["image/png", "image/png"]);
+    assert.equal(sheet.structuredContent.failed.length, 1);
+    assert.match(textOf(sheet), /Image 1\/2: 움짤/);
+    const original = await client.callTool({ name: "perplexity_fetch_image", arguments: { urls: [GIF_URL], animation: "original" } });
+    assert.equal(original.content.find((block) => block.type === "image").mimeType, "image/gif");
+  } finally { await close(); stub.restore(); }
 });
 
 test("mcp: DCinside list pages stay text-only unless images are requested", async () => {

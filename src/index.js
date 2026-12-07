@@ -1,9 +1,10 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { inspectGif, detectAnimation, buildGifFrameSheet } from "./animation.js";
 
 // ── Config ──────────────────────────────────────────────────────────
 
-const VERSION = "1.5.2";
+const VERSION = "1.6.0";
 const CHROME_MAJOR = 157;
 const DESKTOP_CHROME_UA = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_MAJOR}.0.0.0 Safari/537.36`;
 const IOS_SAFARI_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1";
@@ -916,7 +917,7 @@ const SIMPLE_CHALLENGE_RE = /\b(continue|verify|proceed|start|confirm|submit|unl
 
 function parseAttributes(raw) {
   const attrs = {};
-  const attrRe = /([\w:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  const attrRe = /([\w:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+)))?/g;
   let match;
   while ((match = attrRe.exec(raw || ""))) {
     const name = match[1].toLowerCase();
@@ -2080,8 +2081,9 @@ function extractDcinsideArticleData(url, html, mode = "balanced", opts = {}) {
     textByClass(html, "gall_reply_num"),
     textByClass(html, "gall_comment"),
   ].filter(Boolean).join(" ");
-  const articleHtml = stripRawTextElements(bodyHtml)
+  let articleHtml = stripRawTextElements(bodyHtml)
     .replace(/<div\b[^>]*id=["'](?:ad_nv_slot|zzbang_div)["'][\s\S]*?<\/div\s*>/gi, "");
+  if (opts.dccon_registry) articleHtml = replaceDcconsInHtml(articleHtml, opts.dccon_registry, { source: "body" });
   let articleText = htmlToText(articleHtml, mode, { include_links: opts.include_links !== false, base_url: url });
   // Image-centric posts have almost no body text — keep them instead of
   // discarding (which would drop to noisy generic extraction). Only bail
@@ -2169,12 +2171,115 @@ function extractDcinsideEsno(html) {
   return m ? m[1] : "";
 }
 
-function dcinsideCommentMemoToText(memo) {
+function isDcconAttributes(tagName, attrs) {
+  return (attrs.class || "").split(/\s+/).includes("written_dccon")
+    || ["src", "data-src", "data-original", "data-gif", "data-mp4"].some((name) => /dccon\.php/i.test(attrs[name] || ""));
+}
+
+function extractDcconRefs(html, baseUrl) {
+  const refs = [];
+  const sourceByStart = new Map();
+  for (const match of String(html || "").matchAll(/<source\b([^>]*)>/gi)) sourceByStart.set(match.index, parseAttributes(match[1]));
+  const tagRe = /<(img|video)\b([^>]*)>/gi;
+  let match;
+  while ((match = tagRe.exec(String(html || "")))) {
+    const tagName = match[1].toLowerCase();
+    const attrs = parseAttributes(match[2]);
+    if (!isDcconAttributes(tagName, attrs)) continue;
+    const resolve = (value) => value && !/nstatic\.dcinside\.com/i.test(value) ? safeResolveUrl(baseUrl, value) : "";
+    let sourceUrl = "";
+    if (tagName === "video") {
+      const close = String(html).slice(tagRe.lastIndex).search(/<\/video\s*>/i);
+      const end = close < 0 ? String(html).length : tagRe.lastIndex + close;
+      for (const [at, sourceAttrs] of sourceByStart) {
+        if (at >= tagRe.lastIndex && at < end) { sourceUrl = resolve(sourceAttrs.src); break; }
+      }
+    }
+    const gifUrl = resolve(attrs["data-gif"] || (tagName === "video" ? attrs["data-src"] : ""));
+    const mp4Url = resolve(attrs["data-mp4"] || sourceUrl);
+    const original = resolve(attrs["data-original"]);
+    const src = resolve(attrs.src);
+    const stillUrl = tagName === "img" ? (/dccon\.php/i.test(original) ? original : /dccon\.php/i.test(src) ? src : "") : "";
+    const title = (attrs.title || attrs.alt || attrs.conalt || "").trim();
+    refs.push(compactObject({
+      title,
+      url: gifUrl || stillUrl,
+      gif_url: gifUrl || undefined,
+      mp4_url: mp4Url || undefined,
+      still_url: stillUrl || undefined,
+      animated: gifUrl || mp4Url || tagName === "video" ? true : undefined,
+    }));
+  }
+  return refs;
+}
+
+function createDcconRegistry() {
+  const items = [];
+  const byKey = new Map();
+  const keyFor = (ref) => {
+    const candidate = ref.url || ref.mp4_url || "";
+    try { return new URL(candidate).searchParams.get("no") || candidate; } catch { return candidate; }
+  };
+  return {
+    add(ref, { source, comment_no } = /** @type {{ source?: string, comment_no?: string }} */ ({})) {
+      const key = keyFor(ref);
+      if (byKey.has(key)) {
+        const existing = items[byKey.get(key)];
+        if (ref.animated) existing.animated = true;
+        if (!existing.title && ref.title) existing.title = ref.title;
+        if (!existing.mp4_url && ref.mp4_url) existing.mp4_url = ref.mp4_url;
+        return existing.id;
+      }
+      const item = compactObject({ id: `D${items.length + 1}`, title: ref.title, url: ref.url, mp4_url: ref.mp4_url, animated: ref.animated, source, comment_no });
+      byKey.set(key, items.length);
+      items.push(item);
+      return item.id;
+    },
+    get(id) { return items.find((item) => item.id === id); },
+    list() { return items.map((item) => ({ ...item })); },
+  };
+}
+
+function dcconMarker(ref, registry, context = {}) {
+  const id = registry?.add(ref, context);
+  const prefix = id ? `디시콘 ${id}` : "디시콘";
+  const title = ref.title ? `: ${ref.title}` : "";
+  return `[${prefix}${title}${ref.animated ? " (움짤)" : ""}]`;
+}
+
+function replaceDcconsInHtml(html, registry, context = {}) {
+  let out = String(html || "");
+  out = out.replace(/<video\b([^>]*)>[\s\S]*?<\/video\s*>/gi, (element, rawAttrs) => {
+    const attrs = parseAttributes(rawAttrs);
+    if (!isDcconAttributes("video", attrs)) return element;
+    const ref = extractDcconRefs(element, "https://gall.dcinside.com/")[0];
+    return ref ? ` ${dcconMarker(ref, registry, context)} ` : " ";
+  });
+  out = out.replace(/<img\b([^>]*)>/gi, (element, rawAttrs) => {
+    const attrs = parseAttributes(rawAttrs);
+    if (!isDcconAttributes("img", attrs)) return element;
+    const ref = extractDcconRefs(element, "https://gall.dcinside.com/")[0];
+    return ref ? ` ${dcconMarker(ref, registry, context)} ` : " ";
+  });
+  return out;
+}
+
+function dcinsideCommentMemoToText(memo, registry) {
   if (!memo) return "";
   let out = String(memo);
-  // dccon / emoticon images → keep their title/alt as a hint, else a placeholder.
-  out = out.replace(/<img\b[^>]*>/gi, (tag) => {
-    const hint = tagAttribute(tag, "title") || tagAttribute(tag, "alt");
+  out = out.replace(/<video\b([^>]*)>[\s\S]*?<\/video\s*>/gi, (element, rawAttrs) => {
+    const attrs = parseAttributes(rawAttrs);
+    if (!isDcconAttributes("video", attrs)) return " [동영상] ";
+    const ref = extractDcconRefs(element, "https://gall.dcinside.com/")[0];
+    return ref ? ` ${dcconMarker(ref, registry, { source: "comment" })} ` : " ";
+  });
+  out = out.replace(/<img\b([^>]*)>/gi, (tag, rawAttrs) => {
+    const attrs = parseAttributes(rawAttrs);
+    if (isDcconAttributes("img", attrs)) {
+      const ref = extractDcconRefs(tag, "https://gall.dcinside.com/")[0];
+      return ref ? ` ${dcconMarker(ref, registry, { source: "comment" })} ` : " ";
+    }
+    const hint = attrs.title || attrs.alt;
     return hint ? ` [이미지:${hint}] ` : " [이미지] ";
   });
   out = out.replace(/<br\s*\/?>/gi, " ");
@@ -2357,18 +2462,22 @@ async function fetchDcinsideComments(url, html, cookieJar, signal, opts = {}) {
     if (page === 1 && total === 0 && !comments.length) return null;
     for (const c of comments) {
       if (!c || c.del_yn === "Y" || c.is_delete === "1") continue;
-      const memo = dcinsideCommentMemoToText(c.memo);
+      const name = decodeEntities(String(c.name || "")).trim();
+      if (/\bcomment_dory\b/i.test(String(c.memo || "")) || ((!c.no || String(c.no) === "0") && name === "댓글돌이")) continue;
+      const memo = dcinsideCommentMemoToText(c.memo, opts.dccon_registry);
       const body = memo || (c.vr_type || c.voice ? "[보이스 리플]" : "");
       if (!body) continue;
-      items.push({
+      const dccons = [...body.matchAll(/\[디시콘 (D\d+)/g)].map((match) => match[1]);
+      items.push(compactObject({
         no: String(c.no || ""),
         depth: Number(c.depth) || 0,
-        name: decodeEntities(String(c.name || "")).trim(),
+        name,
         ip: c.ip ? String(c.ip) : "",
         user_id: c.user_id ? String(c.user_id) : "",
         date: String(c.reg_date || "").trim(),
         memo: body,
-      });
+        dccons: dccons.length ? dccons : undefined,
+      }));
       if (items.length >= DCINSIDE_COMMENT_MAX_ITEMS) break;
     }
     if (items.length >= DCINSIDE_COMMENT_MAX_ITEMS) break;
@@ -2410,8 +2519,14 @@ const IMAGE_FETCH_BUDGET_MS = 12_000;
 const IMAGE_MAX_BYTES = 3_500_000;
 const IMAGE_TOTAL_MAX_BYTES = 9_000_000;
 const IMAGE_DEFAULT_MAX = 2;
+const DCCON_DEFAULT_MAX = 6;
+const DCCON_MAX = 12;
+const ANIMATION_DEFAULT_FRAMES = 9;
+const ANIMATION_PIXEL_BUDGET = 8_000_000;
+const ANIMATION_MAX_SOURCE_BYTES = 8_000_000;
+const FETCH_IMAGE_MAX_URLS = 6;
 const IMAGE_SUPPORTED_MIME_RE = /^image\/(jpeg|png|gif|webp)$/;
-// UI chrome, emoticons (dccon), spacers, icons, logos — never article content.
+// UI chrome, spacers, icons, and logos are not article content. Dccons are handled separately.
 const IMAGE_URL_DENY_RE =
   /nstatic\.dcinside|wstatic\.dcinside|\/dccon\/|\/dc\/w\/images\/|noimg|blank\.gif|spacer|1x1|\bloading\b|\bicon\b|\blogo\b|button|btn_|emoticon|sprite/i;
 
@@ -2421,7 +2536,7 @@ function selectContentImageUrls(html, baseUrl, opts = {}) {
   const dcinside = isDcinsideUrl(baseUrl);
   let scope = html;
   if (dcinside) {
-    const articleBody = findElementByClass(html, "write_div");
+    const articleBody = findElementByClass(html, "write_div") || findElementByClass(html, "thum-txtin");
     if (articleBody) scope = articleBody;
   }
   const urls = [];
@@ -2432,6 +2547,22 @@ function selectContentImageUrls(html, baseUrl, opts = {}) {
     if (!abs || !isSafeFetchUrl(abs)) return;
     if (/\.svg(?:[?#]|$)/i.test(abs)) return;
     if (IMAGE_URL_DENY_RE.test(abs)) return;
+    if (dcinside && /viewimage\.php/i.test(abs)) {
+      try {
+        const target = new URL(abs);
+        const no = target.searchParams.get("no") || "";
+        for (let i = urls.length - 1; i >= 0; i--) {
+          const previous = new URL(urls[i]);
+          if (!/viewimage\.php/i.test(previous.pathname)) continue;
+          const previousNo = previous.searchParams.get("no") || "";
+          const [shorter, longer] = no.length <= previousNo.length ? [no, previousNo] : [previousNo, no];
+          if (shorter && longer.startsWith(shorter) && longer.length - shorter.length <= 8) {
+            if (no.length < previousNo.length) { seen.delete(urls[i].split("#")[0]); urls.splice(i, 1); }
+            else return;
+          }
+        }
+      } catch { /* URL was already validated */ }
+    }
     const key = abs.split("#")[0];
     if (seen.has(key)) return;
     seen.add(key);
@@ -2439,23 +2570,34 @@ function selectContentImageUrls(html, baseUrl, opts = {}) {
   };
   // og:image / twitter:image is usually the headline image — try it first.
   push(findMetaContent(html, ["og:image", "twitter:image", "twitter:image:src"]));
-  for (const m of scope.matchAll(/<img\b[^>]*>/gi)) {
+  for (const m of scope.matchAll(/<img\b([^>]*)>/gi)) {
     const tag = m[0];
+    const attrs = parseAttributes(m[1]);
+    if (dcinside && isDcconAttributes("img", attrs)) continue;
     // Lazy-loading pages commonly put a transparent placeholder in `src` and
     // the real image in data-original/data-src/srcset. Prefer the real source.
-    const srcset = tagAttribute(tag, "data-srcset") || tagAttribute(tag, "srcset");
+    const srcset = attrs["data-srcset"] || attrs.srcset;
     const srcsetCandidate = srcset
       ? srcset.split(",").map((part) => part.trim().split(/\s+/)[0]).filter(Boolean).at(-1)
       : "";
+    const gifMp4 = (attrs.class || "").split(/\s+/).includes("gif-mp4");
     push(
-      tagAttribute(tag, "data-original")
-      || tagAttribute(tag, "data-src")
-      || tagAttribute(tag, "data-lazy-src")
-      || tagAttribute(tag, "data-url")
+      (gifMp4 ? attrs["data-gif"] : "")
+      || attrs["data-original"]
+      || attrs["data-src"]
+      || attrs["data-lazy-src"]
+      || attrs["data-url"]
       || srcsetCandidate
-      || tagAttribute(tag, "src")
+      || attrs.src
     );
     if (urls.length >= max * 4) break;
+  }
+  if (dcinside) {
+    for (const m of scope.matchAll(/<video\b([^>]*)>[\s\S]*?<\/video\s*>/gi)) {
+      const attrs = parseAttributes(m[1]);
+      if (isDcconAttributes("video", attrs)) continue;
+      push(attrs["data-src"]);
+    }
   }
   // DCinside: prefer genuinely uploaded post images (viewimage.php) when present.
   if (dcinside) {
@@ -2486,44 +2628,138 @@ function arrayBufferToBase64(buffer) {
   return btoa(binary);
 }
 
-async function collectImageBlocks(urls, baseUrl, signal, opts = {}) {
-  const blocks = [];
-  const images = [];
+function imageReferer(url, baseUrl, referer) {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    if (host === "dcinside.com" || host.endsWith(".dcinside.com") || host === "dcinside.co.kr" || host.endsWith(".dcinside.co.kr")) {
+      return "https://gall.dcinside.com/";
+    }
+  } catch { /* validated later */ }
+  return referer || baseUrl || "";
+}
+
+function durationSeconds(ms) { return `${(ms / 1000).toFixed(2)}초`; }
+
+function imageDescription(item, animated, sheet, info) {
+  const label = item.kind === "dccon"
+    ? `디시콘 ${item.dccon_id}${item.title ? ` 「${item.title}」` : ""}${animated ? " 움짤" : ""}`
+    : item.kind === "url" ? (animated ? "움짤" : "이미지") : (animated ? "본문 움짤" : "본문 이미지");
+  if (!animated) return label;
+  const detail = `(GIF ${info.frame_count}프레임, ${durationSeconds(info.duration_ms)})`;
+  return sheet ? `${label}${detail} → 장면 ${info.frame_times_ms.length}개 시트` : `${label}${detail} → 원본 GIF(첫 프레임만 보일 수 있음)`;
+}
+
+async function loadImages(items, {
+  baseUrl, referer, animation = "frames", maxFrames = ANIMATION_DEFAULT_FRAMES, signal,
+  pixelBudget = ANIMATION_PIXEL_BUDGET,
+} = /** @type {{ baseUrl?: string, referer?: string, animation?: string, maxFrames?: number, signal?: AbortSignal, pixelBudget?: number }} */ ({})) {
   const notes = [];
-  if (!Array.isArray(urls) || !urls.length) return { blocks, images, notes };
-  const referer = isDcinsideUrl(baseUrl) ? "https://gall.dcinside.com/" : (baseUrl || "");
-  let totalBytes = 0;
-  for (const url of urls) {
-    if (signal?.aborted) { notes.push("이미지 시간 초과로 일부 생략"); break; }
-    if (!isSafeFetchUrl(url)) { notes.push(`비공개/유효하지 않은 이미지 URL 생략: ${url}`); continue; }
+  const limiter = createLimiter(3);
+  const downloads = await Promise.all((items || []).map((item) => limiter.run(async () => {
+    if (!isSafeFetchUrl(item.url)) return { item, error: `비공개/유효하지 않은 이미지 URL 생략: ${item.url}` };
     try {
-      const res = await fetchWithSafeRedirects(url, {
+      const res = await fetchWithSafeRedirects(item.url, {
         headers: {
           "User-Agent": DCINSIDE_DESKTOP_UA,
-          Referer: referer,
-          // Do not advertise AVIF/APNG: MCP clients are not consistently able
-          // to consume them and this server intentionally emits four formats.
+          Referer: imageReferer(item.url, baseUrl, referer),
           Accept: "image/webp,image/png,image/jpeg,image/gif,*/*;q=0.8",
-        },
-        signal,
+        }, signal,
       });
-      if (!res.ok) { notes.push(`이미지 HTTP ${res.status}: ${url}`); continue; }
-      const { buffer: buf, truncated } = await readBinaryResponse(res, IMAGE_MAX_BYTES);
-      if (truncated) { notes.push(`용량 초과(${Math.round(IMAGE_MAX_BYTES / 1024)}KB+): ${url}`); continue; }
-      if (!buf.byteLength) { notes.push(`빈 응답: ${url}`); continue; }
-      // DCinside returns application/octet-stream, so prefer byte sniffing over the header.
+      if (!res.ok) return { item, error: `이미지 HTTP ${res.status}: ${item.url}` };
       const headerMime = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
-      const mime = sniffImageMime(new Uint8Array(buf)) || (IMAGE_SUPPORTED_MIME_RE.test(headerMime) ? headerMime : "");
-      if (!mime) { notes.push(`미지원/비이미지(${headerMime || "unknown"}): ${url}`); continue; }
-      if (totalBytes + buf.byteLength > IMAGE_TOTAL_MAX_BYTES) { notes.push("이미지 총 용량 한도 도달, 이후 생략"); break; }
-      totalBytes += buf.byteLength;
-      blocks.push({ type: "image", data: arrayBufferToBase64(buf), mimeType: mime });
-      images.push({ url, mime_type: mime, bytes: buf.byteLength });
-    } catch (err) {
-      notes.push(`이미지 로드 실패(${err && err.name === "AbortError" ? "timeout" : "error"}): ${url}`);
+      const { buffer, truncated } = await readBinaryResponse(res, ANIMATION_MAX_SOURCE_BYTES);
+      return { item, bytes: new Uint8Array(buffer), headerMime, truncated };
+    } catch (error) {
+      return { item, error: `이미지 로드 실패(${error?.name === "AbortError" ? "timeout" : "error"}): ${item.url}` };
     }
+  })));
+
+  const entries = [];
+  let remainingPixels = pixelBudget;
+  let totalBytes = 0;
+  for (const download of downloads) {
+    const { item } = download;
+    if (download.error) { notes.push(download.error); entries.push({ item, note: download.error }); continue; }
+    const source = download.bytes;
+    const mime = sniffImageMime(source) || (IMAGE_SUPPORTED_MIME_RE.test(download.headerMime) ? download.headerMime : "");
+    if (!mime) {
+      const reason = /video\/mp4/i.test(download.headerMime) ? "MP4는 이미지 블록으로 보낼 수 없음" : `미지원/비이미지(${download.headerMime || "unknown"})`;
+      notes.push(`${reason}: ${item.url}`); entries.push({ item, note: reason }); continue;
+    }
+    if (download.truncated || (mime !== "image/gif" && source.length > IMAGE_MAX_BYTES)) {
+      const reason = `용량 초과(${Math.round((mime === "image/gif" ? ANIMATION_MAX_SOURCE_BYTES : IMAGE_MAX_BYTES) / 1024)}KB+)`;
+      notes.push(`${reason}: ${item.url}`); entries.push({ item, note: reason }); continue;
+    }
+
+    let output = source;
+    let outputMime = mime;
+    let sheet = null;
+    const gifInfo = mime === "image/gif" ? inspectGif(source) : null;
+    const animated = !!(gifInfo?.frameCount >= 2);
+    let note = "";
+    if (animated && animation === "frames") {
+      // A sheet needs at least two decoded frames; the first frame is decoded even past the budget,
+      // so check both up front instead of overshooting on a large GIF.
+      const firstTwo = gifInfo.frames.slice(0, 2).reduce((sum, frame) => sum + frame.width * frame.height, 0);
+      const affordable = firstTwo <= remainingPixels;
+      if (affordable) sheet = await buildGifFrameSheet(source, { maxFrames, pixelBudget: remainingPixels });
+      if (sheet) {
+        output = sheet.png;
+        outputMime = sheet.mimeType;
+        remainingPixels = Math.max(0, remainingPixels - sheet.decodedPixels);
+      } else {
+        note = `${affordable ? "장면 시트를 만들지 못함" : "프레임 예산 소진"}: 원본 GIF라 첫 프레임만 보일 수 있음`;
+        notes.push(`${note}: ${item.url}`);
+      }
+    } else if (!animated && ["webp", "apng"].includes(detectAnimation(source))) {
+      note = "애니메이션 WebP/APNG는 첫 프레임만 보일 수 있음";
+      notes.push(`${note}: ${item.url}`);
+    }
+    if (output === source && source.length > IMAGE_MAX_BYTES) {
+      // Large GIFs are accepted only so they can be re-encoded; never forward one unconverted.
+      const reason = `용량 초과(${Math.round(IMAGE_MAX_BYTES / 1024)}KB+), 장면 시트 없이 원본을 보낼 수 없음`;
+      notes.push(`${reason}: ${item.url}`); entries.push({ item, note: reason }); continue;
+    }
+    if (totalBytes + output.length > IMAGE_TOTAL_MAX_BYTES) {
+      const reason = "이미지 총 용량 한도 도달, 이후 생략";
+      notes.push(reason); entries.push({ item, note: reason }); continue;
+    }
+    totalBytes += output.length;
+    const info = compactObject({
+      url: item.url, mime_type: outputMime, bytes: output.length,
+      kind: item.kind === "dccon" ? "dccon" : undefined,
+      dccon_id: item.dccon_id, title: item.title,
+      animated: animated || undefined,
+      source_mime_type: animated ? mime : undefined,
+      source_bytes: animated ? source.length : undefined,
+      frame_count: animated ? gifInfo.frameCount : undefined,
+      duration_ms: animated ? gifInfo.durationMs : undefined,
+      frame_times_ms: sheet ? sheet.frames.map((frame) => frame.timeMs) : undefined,
+      truncated: sheet ? sheet.truncated : undefined,
+      covered_ms: sheet ? sheet.coveredMs : undefined,
+    });
+    const desc = imageDescription(item, animated, !!sheet, info);
+    let caption = desc;
+    if (sheet) {
+      caption += `\n장면 순서: 왼쪽→오른쪽, 위→아래(칸마다 번호). 시각: ${info.frame_times_ms.map((time) => `${(time / 1000).toFixed(2)}s`).join(", ")}`;
+      if (sheet.truncated) caption += `. 프레임 예산 때문에 앞 ${(sheet.coveredMs / 1000).toFixed(2)}초까지만 들어 있습니다.`;
+    }
+    entries.push({ item, block: { type: "image", data: arrayBufferToBase64(output), mimeType: outputMime }, info, caption, note });
   }
-  return { blocks, images, notes };
+  return { entries, notes };
+}
+
+async function collectImageBlocks(urls, baseUrl, signal, opts = {}) {
+  const loaded = await loadImages((urls || []).map((url) => ({ url, kind: "content" })), {
+    baseUrl, signal, animation: opts.animation, maxFrames: opts.max_frames, pixelBudget: opts.pixelBudget,
+  });
+  const successful = loaded.entries.filter((entry) => entry.block);
+  return {
+    blocks: successful.flatMap((entry, index) => [{ type: "text", text: `Image ${index + 1}/${successful.length}: ${entry.caption}` }, entry.block]),
+    images: successful.map((entry) => entry.info),
+    entries: loaded.entries,
+    notes: loaded.notes,
+  };
 }
 
 function redditMarkdownToText(markdown, opts = {}) {
@@ -5309,12 +5545,18 @@ async function fetchPageWithFallbacks(url, apiKey, opts = {}) {
       }
 
       if (status >= 200 && status < 300 && body) {
+        const dcconRegistry = normalizedOpts.site_preset === "dcinside" ? createDcconRegistry() : null;
+        if (dcconRegistry) {
+          const dcScope = findElementByClass(body, "write_div") || findElementByClass(body, "thum-txtin");
+          if (dcScope) for (const ref of extractDcconRefs(dcScope, lastFinalUrl)) dcconRegistry.add(ref, { source: "body" });
+        }
+        const attemptOpts = dcconRegistry ? { ...normalizedOpts, dccon_registry: dcconRegistry } : normalizedOpts;
         const sitePage = extractSitePage(
           lastFinalUrl,
           body,
           normalizedOpts.site_preset,
           normalizedOpts.cleaning_mode,
-          normalizedOpts
+          attemptOpts
         );
         // DCinside comments are XHR-loaded. Fetch them for any DCinside post,
         // independent of whether article-body extraction succeeded (image-only
@@ -5327,7 +5569,7 @@ async function fetchPageWithFallbacks(url, apiKey, opts = {}) {
             // mobile one names no gallery type, so the requested URL knows more.
             const finalIdNo = /^https:\/\/gall\.dcinside\.com\//i.test(lastFinalUrl) ? dcinsideIdNo(lastFinalUrl) : { id: "", no: "" };
             const commentUrl = finalIdNo.id && finalIdNo.no ? lastFinalUrl : url;
-            dcComments = await fetchDcinsideComments(commentUrl, body, cookieJar, overallController.signal, normalizedOpts);
+            dcComments = await fetchDcinsideComments(commentUrl, body, cookieJar, overallController.signal, attemptOpts);
             if (dcComments?.error) {
               dcCommentsFailed = true;
               warnings.push(`디시 댓글 로드 실패: ${dcComments.error}`);
@@ -5357,6 +5599,8 @@ async function fetchPageWithFallbacks(url, apiKey, opts = {}) {
           if (hasDcComments) {
             structured = { ...(structured || {}), comment_count: dcComments.total, comments: dcComments.items };
           }
+          const dccons = dcconRegistry?.list() || [];
+          if (dccons.length) structured = { ...(structured || {}), dccons };
           recordDirectStage(true);
           return finish({
             ok: true,
@@ -5372,6 +5616,7 @@ async function fetchPageWithFallbacks(url, apiKey, opts = {}) {
             contentType,
             contentLength,
             structured,
+            dccons,
             imageUrls: normalizedOpts.include_images ? selectContentImageUrls(body, lastFinalUrl, normalizedOpts) : undefined,
           });
         }
@@ -6005,7 +6250,10 @@ function formatFetchResult(url, result, opts = {}) {
 
   const meta = result.meta || {};
   const notes = (result.warnings || []).slice(-5).join(" | ");
-  const structured = result.structured ? `Structured data:\n${JSON.stringify(result.structured, null, 2)}\n` : "";
+  const printableStructured = result.structured && isDcinsideUrl(result.finalUrl || url)
+    ? Object.fromEntries(Object.entries(result.structured).filter(([key]) => key !== "comments" && key !== "dccons"))
+    : result.structured;
+  const structured = printableStructured ? `Structured data:\n${JSON.stringify(printableStructured, null, 2)}\n` : "";
   const linksBlock = links.length
     ? [
         `Links found (${links.length}; first ${Math.min(12, links.length)} shown):`,
@@ -6080,24 +6328,46 @@ async function fetchAndFormat(url, apiKey, opts = {}) {
   let text = formatFetchResult(url, result, opts);
   let imageContent = [];
   const imageBudget = Math.min(IMAGE_FETCH_BUDGET_MS, TOOL_DEADLINE_MS - (Date.now() - toolStart));
-  if (opts.include_images && Array.isArray(result.imageUrls) && result.imageUrls.length && imageBudget < 2_000) {
+  const pageInfo = paginateText(result.text || "", Math.min(opts.max_chars ?? FETCH_MAX_CHARS_DEFAULT, FETCH_MAX_CHARS_LIMIT), opts.page ?? 1);
+  const pageDcconIds = [...pageInfo.text.matchAll(/\[디시콘 (D\d+)/g)].map((match) => match[1]);
+  const dcconById = new Map((result.dccons || []).map((item) => [item.id, item]));
+  const selectedIds = [];
+  if ((opts.page ?? 1) === 1) for (const item of result.dccons || []) if (item.source === "body") selectedIds.push(item.id);
+  for (const id of pageDcconIds) if (!selectedIds.includes(id)) selectedIds.push(id);
+  const dcconItems = opts.include_dccons
+    ? selectedIds.map((id) => dcconById.get(id)).filter((item) => item?.url).slice(0, opts.max_dccons ?? DCCON_DEFAULT_MAX)
+    : [];
+  const items = [
+    ...(opts.include_images ? (result.imageUrls || []).map((imageUrl) => ({ url: imageUrl, kind: "content" })) : []),
+    ...dcconItems.map((item) => ({ url: item.url, kind: "dccon", dccon_id: item.id, title: item.title })),
+  ];
+  const unattachedDccons = (result.dccons || []).filter((item) => !dcconItems.some((attached) => attached.id === item.id));
+  if (items.length && imageBudget < 2_000) {
     text += "\n\n[이미지 첨부 생략: 시간 예산 부족]";
-  } else if (opts.include_images && Array.isArray(result.imageUrls) && result.imageUrls.length) {
+  } else if (items.length) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), imageBudget);
     try {
-      const { blocks, images, notes } = await collectImageBlocks(result.imageUrls, result.finalUrl || url, controller.signal, opts);
-      imageContent = blocks;
-      if (blocks.length) {
-        result.images = images;
-        const sources = images.map((image, index) => `- Image ${index + 1}: ${image.url}`).join("\n");
-        text += `\n\n[첨부 이미지 ${blocks.length}개 포함 — 멀티모달 모델이 직접 확인 가능${notes.length ? `; 일부 생략: ${notes.slice(0, 2).join(" | ")}` : ""}]\n${sources}`;
-      } else if (notes.length) {
-        text += `\n\n[이미지 첨부 실패: ${notes.slice(0, 3).join(" | ")}]`;
+      const loaded = await loadImages(items, { baseUrl: result.finalUrl || url, signal: controller.signal, animation: opts.animation });
+      const successful = loaded.entries.filter((entry) => entry.block);
+      imageContent = successful.flatMap((entry, index) => [{ type: "text", text: `Image ${index + 1}/${successful.length}: ${entry.caption}` }, entry.block]);
+      if (successful.length) {
+        result.images = successful.map((entry) => entry.info);
+        const sources = successful.map((entry, index) => `- Image ${index + 1}: ${entry.caption.split("\n")[0]}: ${entry.item.url}`).join("\n");
+        text += `\n\n[첨부 이미지 ${successful.length}개, 멀티모달 모델이 직접 확인 가능${loaded.notes.length ? `; 일부 생략: ${loaded.notes.slice(0, 2).join(" | ")}` : ""}]\n${sources}`;
+      } else if (loaded.notes.length) {
+        text += `\n\n[이미지 첨부 실패: ${loaded.notes.slice(0, 3).join(" | ")}]`;
       }
     } finally {
       clearTimeout(timer);
     }
+  }
+  // The list points image-capable callers at perplexity_fetch_image; text-only callers already
+  // see each dccon's title in the markers.
+  if (opts.include_dccons && unattachedDccons.length) {
+    const visible = unattachedDccons.slice(0, 30);
+    text += `\n\n[첨부하지 않은 디시콘 ${unattachedDccons.length}개, perplexity_fetch_image에 URL을 넘기면 받을 수 있음]\n${visible.map((item) => `- ${item.id}${item.title ? ` 「${item.title}」` : ""}: ${item.url || item.mp4_url || "(MP4만 있음)"}`).join("\n")}`;
+    if (unattachedDccons.length > visible.length) text += `\n… 외 ${unattachedDccons.length - visible.length}개`;
   }
   return { result, text, imageContent };
 }
@@ -6144,11 +6414,11 @@ function buildFetchStructured(url, result, text, opts = {}) {
 
 const SERVER_INSTRUCTIONS = [
   "This MCP provides search and fetch tools optimized for sources that ordinary web search often misses: forums, communities, game stores, comments, niche pages, and lightly gated public pages.",
-  "Recommended workflow: use perplexity_search for ranked previews, then perplexity_fetch for one URL; use perplexity_fetch_many to compare several known URLs; use perplexity_search_fetch when you explicitly want search plus automatic fetching in one call.",
+  "Recommended workflow: use perplexity_search for ranked previews, then perplexity_fetch for one URL; use perplexity_fetch_image for an image or dccon URL; use perplexity_fetch_many to compare several known URLs; use perplexity_search_fetch when you explicitly want search plus automatic fetching in one call.",
   "Use explicit parameters for filters instead of burying filters in the query. Use search_domain_filter for domains, search_language_filter for language, search_recency_filter or date filters for time. Do not mix allowlist and denylist domain filters.",
   "auto_source_profile is enabled by default: queries that name Reddit, DCinside, NamuWiki, Steam, YouTube, GitHub, or a registered mainstream news outlet get matching search filters unless explicit source/search filters are supplied.",
   "source_profile can quickly focus a search: community, official, academic, reviews, korean_forums, news, or steam. Explicit user filters override profile defaults.",
-  "For fetch, cleaning_mode controls page cleanup. balanced is default; strict removes more UI/navigation; raw-ish preserves more text. include_links is enabled by default and preserves page links as Markdown plus structured links; set include_links=false to suppress link URLs. DCinside post images are attached automatically; for other sites, set include_images=true whenever the user asks about images, screenshots, charts, or visual details. site_preset=auto detects known sites by URL, including registered news, MediaWiki, SAGE Journals, and SourceForge Allura wiki domains; site_preset=none disables site-specific handling. page/max_chars paginate long bodies. metadata_only is for source triage.",
+  "For fetch, cleaning_mode controls page cleanup. balanced is default; strict removes more UI/navigation; raw-ish preserves more text. include_links is enabled by default and preserves page links as Markdown plus structured links; set include_links=false to suppress link URLs. DCinside post images and dccons are attached automatically, with animated GIFs converted to scene sheets by default; for other sites, set include_images=true whenever the user asks about images, screenshots, charts, or visual details. site_preset=auto detects known sites by URL, including registered news, MediaWiki, SAGE Journals, and SourceForge Allura wiki domains; site_preset=none disables site-specific handling. page/max_chars paginate long bodies. metadata_only is for source triage.",
   "Always cite URLs from tool output. Search result indexes [N] are stable within that result set and should be kept when discussing evidence.",
 ].join(" ");
 
@@ -6164,7 +6434,7 @@ const FETCH_DESCRIPTION = [
   "The fetch path tries direct HTTP with UA rotation, simple same-origin form submission for button-only checks, Steam Store adult age gates, client-side meta/JS redirects, metadata fallback, document detection, optional Perplexity domain fallback, a free live NamuWiki mirror tried before the archive for blocked current NamuWiki documents (namu.moe; source: namu-mirror; the document's last-modified time is stated in the body header), a free Wayback Machine snapshot fallback for bot-blocked pages (source: wayback; the capture date is stated in the body header), and short Worker Cache reuse.",
   "Use metadata_only for triage; debug for redirects/status/content-type/cache diagnostics; cleaning_mode for strict/balanced/raw-ish text cleanup; include_links=false only when link URLs would add noise; site_preset for known sites such as steam/reddit/dcinside/namu/mediawiki/sage/sourceforge/youtube/github/news.",
   "Hacker News items and Stack Exchange questions are read through their official APIs (source: hn-algolia / stackexchange-api, or stackexchange-feed when the keyless API quota is spent); blocked Reddit posts come from the Arctic Shift archive (source: reddit-archive, scores and comments as of capture); YouTube watch pages include the video description.",
-  "For DCinside posts the comment thread is XHR-loaded and would otherwise be missing; it is fetched via the comment API and appended under '## 댓글' by default (set include_comments=false to skip). Content images are attached automatically for DCinside (default max 2); for other sites set include_images=true when visual content matters. Successful images are returned both as MCP image blocks and as source URL metadata.",
+  "For DCinside posts the comment thread is XHR-loaded and would otherwise be missing; it is fetched via the comment API and appended under '## 댓글' by default (set include_comments=false to skip). Content images and dccons are attached automatically for DCinside (default max 2 content images and 6 dccons); animated GIFs become numbered scene sheets by default. Use perplexity_fetch_image for a listed dccon or image URL. Successful images are returned both as MCP image blocks and as source URL metadata.",
   "If the body exceeds max_chars, call again with the same URL and page+1.",
 ].join(" ");
 
@@ -6232,9 +6502,15 @@ const FETCH_INPUT_SHAPE = {
   include_comments: z.boolean().optional()
     .describe("For DCinside posts, fetch the full comment thread (replies included) via the comment API and append it under a '## 댓글' section, with comments also in structured output. Default true. Set false to skip comments."),
   include_images: z.boolean().optional()
-    .describe("Fetch content images (UI chrome and emoticons excluded) and return image blocks plus source URLs. Automatically enabled for DCinside posts; otherwise default false. Set true when the user asks about images, screenshots, charts, or other visual content; set false to force text-only output."),
+    .describe("Fetch content images (UI chrome excluded; dccons are controlled by include_dccons) and return image blocks plus source URLs. Automatically enabled for DCinside posts; otherwise default false. Set true when the user asks about images, screenshots, charts, or other visual content; set false to force text-only output."),
   max_images: z.number().int().min(1).max(10).optional()
     .describe(`Maximum content images to attach when include_images is true (default ${IMAGE_DEFAULT_MAX}, max 10).`),
+  include_dccons: z.boolean().optional()
+    .describe("Attach body and comment dccons from DCinside posts as image blocks. Defaults to include_images and is automatically true for DCinside posts. Text markers such as [디시콘 D2: ...] use the same id as the attachment list. Animated dccons follow the animation setting."),
+  max_dccons: z.number().int().min(1).max(DCCON_MAX).optional()
+    .describe(`Maximum dccons to attach (default ${DCCON_DEFAULT_MAX}, max ${DCCON_MAX}).`),
+  animation: z.enum(["frames", "original"]).optional()
+    .describe("For animated GIFs, return a numbered scene-sheet PNG (frames, default, because models generally see only the first GIF frame) or the original GIF (original)."),
   debug: z.boolean().optional()
     .describe("Include redirect/cache/attempt/content-type diagnostics."),
   use_cache: z.boolean().optional()
@@ -6295,6 +6571,17 @@ const IMAGE_OUTPUT = z.object({
   url: z.string(),
   mime_type: z.string(),
   bytes: z.number().int(),
+  kind: z.string().optional(),
+  dccon_id: z.string().optional(),
+  title: z.string().optional(),
+  animated: z.boolean().optional(),
+  source_mime_type: z.string().optional(),
+  source_bytes: z.number().int().optional(),
+  frame_count: z.number().int().optional(),
+  duration_ms: z.number().optional(),
+  frame_times_ms: z.array(z.number()).optional(),
+  truncated: z.boolean().optional(),
+  covered_ms: z.number().optional(),
 });
 
 const FETCH_OUTPUT = z.object({
@@ -6328,6 +6615,19 @@ const SEARCH_OUTPUT_SHAPE = {
 const FETCH_OUTPUT_SHAPE = {
   text: z.string(),
   result: FETCH_OUTPUT,
+};
+
+const FETCH_IMAGE_INPUT_SHAPE = {
+  urls: z.array(FETCH_URL_SCHEMA).min(1).max(FETCH_IMAGE_MAX_URLS),
+  animation: z.enum(["frames", "original"]).optional(),
+  max_frames: z.number().int().min(2).max(16).optional(),
+  referer: FETCH_URL_SCHEMA.optional(),
+};
+
+const FETCH_IMAGE_OUTPUT_SHAPE = {
+  text: z.string(),
+  images: z.array(IMAGE_OUTPUT),
+  failed: z.array(z.object({ url: z.string(), reason: z.string() })),
 };
 
 const FETCH_MANY_OUTPUT_SHAPE = {
@@ -6380,7 +6680,10 @@ function normalizeFetchOpts(args, overrides = {}) {
     site_preset: sitePreset,
     include_links: args.include_links !== false,
     include_images: args.include_images ?? autoImages,
+    include_dccons: args.include_dccons ?? (args.include_images ?? autoImages),
     max_images: args.max_images ?? IMAGE_DEFAULT_MAX,
+    max_dccons: args.max_dccons ?? DCCON_DEFAULT_MAX,
+    animation: args.animation ?? "frames",
     ...overrides,
   };
 }
@@ -6443,6 +6746,36 @@ function createServer(apiKey) {
   );
 
   server.registerTool(
+    "perplexity_fetch_image",
+    {
+      description: "Fetch image URLs, including dccon URLs listed by perplexity_fetch, DCinside viewimage URLs, and ordinary GIF, PNG, JPEG, or WebP URLs, and return MCP image blocks. Animated GIFs become numbered scene-sheet PNGs by default because models generally see only the first GIF frame; set animation=original for the original GIF. DCinside Referer is automatic. MP4 and HTML responses are reported as failures.",
+      inputSchema: FETCH_IMAGE_INPUT_SHAPE,
+      outputSchema: FETCH_IMAGE_OUTPUT_SHAPE,
+    },
+    async (args) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), IMAGE_FETCH_BUDGET_MS);
+      let loaded;
+      try {
+        loaded = await loadImages(args.urls.map((url) => ({ url, kind: "url" })), {
+          baseUrl: args.referer || args.urls[0], referer: args.referer, signal: controller.signal,
+          animation: args.animation ?? "frames", maxFrames: args.max_frames ?? ANIMATION_DEFAULT_FRAMES,
+          pixelBudget: ANIMATION_PIXEL_BUDGET,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+      const successful = loaded.entries.filter((entry) => entry.block);
+      const failed = loaded.entries.filter((entry) => !entry.block).map((entry) => ({ url: entry.item.url, reason: entry.note || "이미지 로드 실패" }));
+      const summary = [`이미지 ${successful.length}/${args.urls.length}개`, ...failed.map((item) => `- 실패: ${item.url} (${item.reason})`)].join("\n");
+      /** @type {Array<import("@modelcontextprotocol/sdk/types.js").ContentBlock>} */
+      const content = [{ type: "text", text: summary }];
+      for (let i = 0; i < successful.length; i++) content.push({ type: "text", text: `Image ${i + 1}/${successful.length}: ${successful[i].caption}` }, successful[i].block);
+      return { content, structuredContent: { text: summary, images: successful.map((entry) => entry.info), failed } };
+    }
+  );
+
+  server.registerTool(
     "perplexity_fetch_many",
     {
       description: FETCH_MANY_DESCRIPTION,
@@ -6454,7 +6787,7 @@ function createServer(apiKey) {
       const remoteLimiter = createLimiter(2);
       const entries = await Promise.all(args.urls.map(async (url, i) => {
         try {
-          const opts = normalizeFetchOpts(args, {
+          const opts = normalizeFetchOpts({ ...args, url, include_images: false, include_dccons: false }, {
             max_chars: args.max_chars ?? 4000,
             tool_started_at: toolStart,
             remote_limiter: remoteLimiter,
@@ -6523,6 +6856,7 @@ function createServer(apiKey) {
             // Only text reaches this tool's output, so DCinside's automatic
             // image attachment would be fetched and thrown away.
             include_images: false,
+            include_dccons: false,
             max_chars: args.fetch_chars ?? 3500,
             page: 1,
             cleaning_mode: args.cleaning_mode,
@@ -6647,6 +6981,8 @@ export {
   SITE_EXTRACTORS,
   // DCinside comments
   extractDcinsideEsno,
+  extractDcconRefs,
+  createDcconRegistry,
   dcinsideCommentMemoToText,
   formatDcinsideComments,
   dcinsideIdNo,
@@ -6672,6 +7008,7 @@ export {
   selectContentImageUrls,
   sniffImageMime,
   arrayBufferToBase64,
+  loadImages,
   // Search shaping
   dedupeSearchResults,
   scoreSearchResult,

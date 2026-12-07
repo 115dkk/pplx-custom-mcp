@@ -95,7 +95,7 @@ test("dcinside: comment bodies keep replies, dccon alt text, and <br> breaks", a
     assert.equal(first.depth, 0);
     assert.equal(first.ip, "183.99");
 
-    assert.equal(dccon.memo, "[이미지:ㅋㅋ루삥뽕]", "dccon title must survive as a text hint");
+    assert.equal(dccon.memo, "[디시콘: ㅋㅋ루삥뽕]", "dccon title must survive as a text hint");
     assert.equal(dccon.user_id, "fixednick");
 
     assert.equal(reply.depth, 1, "reply depth must be preserved");
