@@ -2640,7 +2640,11 @@ function sniffImageMime(bytes) {
 }
 
 function arrayBufferToBase64(buffer) {
-  const bytes = new Uint8Array(buffer);
+  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  // Native base64 (V8 ships Uint8Array.prototype.toBase64) is far cheaper than btoa over a
+  // binary string, and image blocks are the largest strings this server builds.
+  const native = /** @type {{ toBase64?: () => string }} */ (/** @type {unknown} */ (bytes)).toBase64;
+  if (typeof native === "function") return native.call(bytes);
   let binary = "";
   const chunk = 0x8000;
   for (let i = 0; i < bytes.length; i += chunk) {
