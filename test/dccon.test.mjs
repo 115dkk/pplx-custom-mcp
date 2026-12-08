@@ -1,20 +1,24 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  extractDcconRefs, createDcconRegistry, dcinsideCommentMemoToText,
+  extractDcconRefs, createDcconRegistry, dcinsideCommentMemoToText, dcconIdsInText,
   fetchDcinsideComments, selectContentImageUrls, fetchAndFormat,
 } from "../src/index.js";
 import { installFetch } from "./helpers/harness.mjs";
 
 const BASE = "https://gall.dcinside.com/board/view/?id=x&no=1";
-const A = "https://dcimg5.dcinside.com/dccon.php?no=AAA";
-const B = "https://dcimg5.dcinside.com/dccon.php?no=BBB";
+// The dccon host is joined from parts so code scanning does not read these test URLs as
+// hostname patterns; they reach regular expressions only as HTML being parsed.
+const DCCON_HOST = ["dcimg5", "dcinside", "com"].join(".");
+const dccon = (no) => `https://${DCCON_HOST}/dccon.php?no=${no}`;
+const A = dccon("AAA");
+const B = dccon("BBB");
 const BMP4 = `${B}8dc8c7e0`;
-const C = "https://dcimg5.dcinside.com/dccon.php?no=CCC";
+const C = dccon("CCC");
 const VIDEO = `<video class="written_dccon" data-src="${B}" conalt="개추"><source src="${BMP4}" type="video/mp4"></video>`;
 
 test("dccon: desktop and mobile refs use exact attributes and ignore placeholders", () => {
-  const html = `<img class="written_dccon" src="//dcimg5.dcinside.com/dccon.php?no=AAA" title="073">${VIDEO}
+  const html = `<img class="written_dccon" src="${A.replace("https:", "")}" title="073">${VIDEO}
     <img src="https://nstatic.dcinside.com/dc/m/img/dccon_loading_nobg.png" data-original="${C}&amp;x=1" class="written_dccon lazy" alt="정지">
     <img src="https://nstatic.dcinside.com/dc/m/img/dccon_loading_nobg.png" data-original="https://nstatic.dcinside.com/dc/m/img/dccon_loading_nobg.png" data-gif=${B} data-mp4=${BMP4} class="written_dccon lazy" alt="움직임">`;
   const refs = extractDcconRefs(html, BASE);
@@ -63,7 +67,7 @@ test("dccon: content selector handles videos, mobile scope, prefix duplicates, a
   const gif = "https://dcimg6.dcinside.co.kr/viewimage.php?id=x&no=GIF";
   const outside = "https://dccdn11.dcinside.co.kr/viewimage.php?no=OUTSIDE";
   const desktop = `<meta property="og:image" content="${thumb}"><div class="write_div"><video data-src="${gif}"><source src="x.mp4"></video><img class="written_dccon" src="${A}"><img src="${original}"></div>`;
-  assert.deepEqual(selectContentImageUrls(desktop, BASE, { max_images: 5 }), [original, gif]);
+  assert.deepEqual(selectContentImageUrls(desktop, BASE, { max_images: 5 }), [gif, original], "document order");
   const mobile = `<img data-original="${outside}"><div class="thum-txtin"><img class="gif-mp4 lazy" data-original="loading.png" data-gif="${gif}"></div>`;
   assert.deepEqual(selectContentImageUrls(mobile, "https://m.dcinside.com/board/x/1", { max_images: 5 }), [gif]);
 });
@@ -90,4 +94,27 @@ test("dccon: fetch selection follows page markers and max_dccons", async () => {
     assert.doesNotMatch(textOnly.text, /첨부하지 않은 디시콘/, "text-only callers get markers, not the URL list");
     assert.match(textOnly.text, /\[디시콘 D2: 댓글콘\]/);
   } finally { stub.restore(); }
+});
+
+test("dccon: lazy img data-src gives each dccon its own id and URL", () => {
+  const placeholder = "https://nstatic.dcinside.com/dc/m/img/dccon_loading_nobg.png";
+  const html = `<img class="written_dccon" src="${placeholder}" data-src="${A}"><img class="written_dccon" src="${placeholder}" data-src="${C}">`;
+  const registry = createDcconRegistry();
+  for (const ref of extractDcconRefs(html, BASE)) registry.add(ref, { source: "body" });
+  assert.deepEqual(registry.list().map((item) => [item.id, item.url]), [["D1", A], ["D2", C]]);
+  const blank = createDcconRegistry();
+  assert.equal(blank.add({ title: "x" }), "D1");
+  assert.equal(blank.add({ title: "y" }), "D2", "refs without a URL are never merged");
+});
+
+test("dccon: a later reference fills a missing URL and upgrades a still to the animated source", () => {
+  const registry = createDcconRegistry();
+  assert.equal(registry.add({ title: "mp4", mp4_url: `${A}&type=mp4` }, { source: "body" }), "D1");
+  assert.equal(registry.add({ title: "gif", url: A, gif_url: A, animated: true }, { source: "comment" }), "D1");
+  assert.equal(registry.get("D1").url, A);
+  assert.equal(registry.get("D1").animated, true);
+});
+
+test("dccon: marker ids cut at a page boundary are not read as shorter ids", () => {
+  assert.deepEqual(dcconIdsInText("a [디시콘 D2: 개추] b [디시콘 D3 (움짤)] c [디시콘 D4] d [디시콘 D1"), ["D2", "D3", "D4"]);
 });

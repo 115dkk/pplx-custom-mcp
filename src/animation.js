@@ -515,7 +515,8 @@ export async function buildGifFrameSheet(bytes, opts = {}) {
       const before = frame.disposal === 3 ? canvas.slice() : null;
       const compressed = readSubBlockBytes(bytes, frame.dataOffset, frame.dataEnd);
       const decoded = decodeLzw(compressed, frame.minCodeSize, frame.width * frame.height);
-      if (!decoded) break;
+      // A frame with no pixel data ends the usable part of a damaged file; frames before it still count.
+      if (!decoded || !decoded.length) break;
       decodedPixels += frame.width * frame.height;
       compositeFrame(canvas, parsed.width, parsed.height, frame, decoded, colors,
         frame.interlaced ? interlaceRows(frame.height) : null);
