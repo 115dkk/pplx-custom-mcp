@@ -185,6 +185,33 @@ test("animation: a GIF over the still-image size cap is never forwarded unconver
   assert.equal(sheet.entries[0].info.source_bytes, gif.length);
 });
 
+test("animation: a frame with no pixel data ends the sheet instead of drawing a blank scene", async () => {
+  const frames = [
+    { width: 20, height: 20, indices: solid(20, 20, 1), delayCs: 10 },
+    { width: 20, height: 20, indices: new Uint8Array(0), delayCs: 10 },
+    { width: 20, height: 20, indices: solid(20, 20, 3), delayCs: 10 },
+  ];
+  const partial = await buildGifFrameSheet(writeGif({ width: 20, height: 20, globalPalette: PALETTE, frames }));
+  assert.deepEqual(partial.frames.map((frame) => frame.index), [0]);
+  assert.equal(partial.decodedPixels, 400);
+  const broken = writeGif({ width: 20, height: 20, globalPalette: PALETTE, frames: [frames[1], frames[0]] });
+  assert.equal(await buildGifFrameSheet(broken), null);
+});
+
+test("animation: past the per-call sheet limit, animated GIFs go out as originals", async () => {
+  const gif = threeFrameGif(30, 30);
+  const second = "https://images.example.test/second.gif";
+  const stub = installFetch([
+    { url: GIF_URL, body: Buffer.from(gif), headers: { "content-type": "image/gif" } },
+    { url: second, body: Buffer.from(gif), headers: { "content-type": "image/gif" } },
+  ]);
+  try {
+    const { entries } = await loadImages([{ url: GIF_URL, kind: "url" }, { url: second, kind: "url" }], { baseUrl: GIF_URL, maxSheets: 1 });
+    assert.deepEqual(entries.map((entry) => entry.block.mimeType), ["image/png", "image/gif"]);
+    assert.match(entries[1].note, /장면 시트 한도/);
+  } finally { stub.restore(); }
+});
+
 for (const [label, width, height, frames] of [["large", 1480, 864, 8], ["dccon", 200, 200, 25]]) {
   test(`animation performance record: ${label}`, async () => {
     const gif = writeGif({ width, height, globalPalette: PALETTE, frames: Array.from({ length: frames }, (_, i) => ({ width, height, indices: solid(width, height, i % 3 + 1), delayCs: 10 })) });

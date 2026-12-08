@@ -143,6 +143,41 @@ test("mcp: DCinside content images attach automatically with source metadata", a
   }
 });
 
+test("mcp: DCinside dccons reach the client as markers, structured ids, and a scene sheet", async () => {
+  // Built from parts so code scanning does not read the test URL as a hostname pattern.
+  const dcconUrl = (no) => `https://${["dcimg5", "dcinside", "com"].join(".")}/dccon.php?no=${no}`;
+  const palette = Uint8Array.of(0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255);
+  const animated = writeGif({ width: 8, height: 8, globalPalette: palette, frames: [1, 2, 3].map((index) => ({ width: 8, height: 8, indices: new Uint8Array(64).fill(index), delayCs: 10 })) });
+  const page = fixture("dcinside-view.html").replace(
+    '<div class="write_div">',
+    `<div class="write_div"><img class="written_dccon" src="${dcconUrl("ANIM")}" title="움콘">`
+  );
+  const comments = JSON.stringify({ total_cnt: 1, comments: [{ no: 7, name: "사람", memo: `<img class="written_dccon" src="${dcconUrl("STILL")}" title="정지콘">` }] });
+  const stub = installFetch([
+    { url: dcconUrl("ANIM"), body: Buffer.from(animated), headers: { "content-type": "application/octet-stream" } },
+    { url: dcconUrl("STILL"), body: PNG_1X1, headers: { "content-type": "application/octet-stream" } },
+    { url: "https://gall.dcinside.com/board/comment/", method: "POST", body: comments, headers: { "content-type": "application/json" } },
+    { url: "https://gall.dcinside.com/board/view/", body: page },
+  ]);
+  const { client, close } = await connect();
+  try {
+    const result = await client.callTool({ name: "perplexity_fetch", arguments: { url: DC_URL, use_cache: false } });
+    assert.notEqual(result.isError, true, textOf(result));
+    assert.match(textOf(result), /\[디시콘 D2: 정지콘\]/);
+    const data = result.structuredContent.result;
+    assert.deepEqual(data.structured_data.dccons.map((item) => [item.id, item.title, item.source]), [["D1", "움콘", "body"], ["D2", "정지콘", "comment"]]);
+    assert.deepEqual(data.structured_data.comments[0].dccons, ["D2"]);
+    const sheet = data.images.find((image) => image.dccon_id === "D1");
+    assert.equal(sheet.mime_type, "image/png");
+    assert.equal(sheet.animated, true);
+    assert.deepEqual(sheet.frame_times_ms, [0, 100, 200]);
+    assert.equal(data.images.find((image) => image.dccon_id === "D2").mime_type, "image/png");
+  } finally {
+    await close();
+    stub.restore();
+  }
+});
+
 test("mcp: perplexity_fetch_image returns GIF sheets, originals, stills, and failures", async () => {
   const GIF_URL = "https://example.com/animated.gif";
   const HTML_URL = "https://example.com/not-image";

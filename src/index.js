@@ -2186,7 +2186,11 @@ function extractDcconRefs(html, baseUrl) {
     const tagName = match[1].toLowerCase();
     const attrs = parseAttributes(match[2]);
     if (!isDcconAttributes(tagName, attrs)) continue;
-    const resolve = (value) => value && !/nstatic\.dcinside\.com/i.test(value) ? safeResolveUrl(baseUrl, value) : "";
+    const resolve = (value) => {
+      const abs = value ? safeResolveUrl(baseUrl, value) : "";
+      // Lazy-loading placeholders live on nstatic; they are never the dccon itself.
+      return abs && new URL(abs).hostname.toLowerCase() !== "nstatic.dcinside.com" ? abs : "";
+    };
     let sourceUrl = "";
     if (tagName === "video") {
       const close = String(html).slice(tagRe.lastIndex).search(/<\/video\s*>/i);
@@ -2199,7 +2203,9 @@ function extractDcconRefs(html, baseUrl) {
     const mp4Url = resolve(attrs["data-mp4"] || sourceUrl);
     const original = resolve(attrs["data-original"]);
     const src = resolve(attrs.src);
-    const stillUrl = tagName === "img" ? (/dccon\.php/i.test(original) ? original : /dccon\.php/i.test(src) ? src : "") : "";
+    const stillUrl = tagName === "img"
+      ? [original, resolve(attrs["data-src"]), src].find((candidate) => /dccon\.php/i.test(candidate)) || ""
+      : "";
     const title = (attrs.title || attrs.alt || attrs.conalt || "").trim();
     refs.push(compactObject({
       title,
@@ -2218,26 +2224,36 @@ function createDcconRegistry() {
   const byKey = new Map();
   const keyFor = (ref) => {
     const candidate = ref.url || ref.mp4_url || "";
+    if (!candidate) return "";
     try { return new URL(candidate).searchParams.get("no") || candidate; } catch { return candidate; }
   };
   return {
     add(ref, { source, comment_no } = /** @type {{ source?: string, comment_no?: string }} */ ({})) {
       const key = keyFor(ref);
-      if (byKey.has(key)) {
+      if (key && byKey.has(key)) {
         const existing = items[byKey.get(key)];
+        if (ref.url && (!existing.url || (ref.gif_url && !existing.animated))) existing.url = ref.url;
         if (ref.animated) existing.animated = true;
         if (!existing.title && ref.title) existing.title = ref.title;
         if (!existing.mp4_url && ref.mp4_url) existing.mp4_url = ref.mp4_url;
         return existing.id;
       }
       const item = compactObject({ id: `D${items.length + 1}`, title: ref.title, url: ref.url, mp4_url: ref.mp4_url, animated: ref.animated, source, comment_no });
-      byKey.set(key, items.length);
+      if (key) byKey.set(key, items.length);
       items.push(item);
       return item.id;
     },
     get(id) { return items.find((item) => item.id === id); },
     list() { return items.map((item) => ({ ...item })); },
   };
+}
+
+// Markers read "[디시콘 D2: 제목]" or "[디시콘 D2]"; requiring ":" or "]" after the id keeps a
+// marker cut at a page boundary ("[디시콘 D1" from D12) from naming a different dccon.
+const DCCON_MARKER_RE = /\[디시콘 (D\d+)(?=[:\]\s])/g;
+
+function dcconIdsInText(text) {
+  return [...String(text || "").matchAll(DCCON_MARKER_RE)].map((match) => match[1]);
 }
 
 function dcconMarker(ref, registry, context = {}) {
@@ -2467,7 +2483,7 @@ async function fetchDcinsideComments(url, html, cookieJar, signal, opts = {}) {
       const memo = dcinsideCommentMemoToText(c.memo, opts.dccon_registry);
       const body = memo || (c.vr_type || c.voice ? "[보이스 리플]" : "");
       if (!body) continue;
-      const dccons = [...body.matchAll(/\[디시콘 (D\d+)/g)].map((match) => match[1]);
+      const dccons = dcconIdsInText(body);
       items.push(compactObject({
         no: String(c.no || ""),
         depth: Number(c.depth) || 0,
@@ -2524,6 +2540,10 @@ const DCCON_MAX = 12;
 const ANIMATION_DEFAULT_FRAMES = 9;
 const ANIMATION_PIXEL_BUDGET = 8_000_000;
 const ANIMATION_MAX_SOURCE_BYTES = 8_000_000;
+// Rendering and PNG-encoding a sheet costs CPU beyond the decoded pixels, so perplexity_fetch
+// builds at most this many; the rest go out as the original GIF. perplexity_fetch_image runs as
+// its own invocation and is limited only by the pixel budget.
+const ANIMATION_MAX_SHEETS_PER_FETCH = 3;
 const FETCH_IMAGE_MAX_URLS = 6;
 const IMAGE_SUPPORTED_MIME_RE = /^image\/(jpeg|png|gif|webp)$/;
 // UI chrome, spacers, icons, and logos are not article content. Dccons are handled separately.
@@ -2570,8 +2590,16 @@ function selectContentImageUrls(html, baseUrl, opts = {}) {
   };
   // og:image / twitter:image is usually the headline image — try it first.
   push(findMetaContent(html, ["og:image", "twitter:image", "twitter:image:src"]));
-  for (const m of scope.matchAll(/<img\b([^>]*)>/gi)) {
-    const tag = m[0];
+  // Images and DCinside's <video> animations are taken in document order, so a 움짤 between
+  // stills is not pushed behind every still on the page.
+  const mediaRe = dcinside ? /<img\b([^>]*)>|<video\b([^>]*)>[\s\S]*?<\/video\s*>/gi : /<img\b([^>]*)>/gi;
+  for (const m of scope.matchAll(mediaRe)) {
+    if (m[2] !== undefined) {
+      const videoAttrs = parseAttributes(m[2]);
+      if (!isDcconAttributes("video", videoAttrs)) push(videoAttrs["data-src"]);
+      if (urls.length >= max * 4) break;
+      continue;
+    }
     const attrs = parseAttributes(m[1]);
     if (dcinside && isDcconAttributes("img", attrs)) continue;
     // Lazy-loading pages commonly put a transparent placeholder in `src` and
@@ -2591,13 +2619,6 @@ function selectContentImageUrls(html, baseUrl, opts = {}) {
       || attrs.src
     );
     if (urls.length >= max * 4) break;
-  }
-  if (dcinside) {
-    for (const m of scope.matchAll(/<video\b([^>]*)>[\s\S]*?<\/video\s*>/gi)) {
-      const attrs = parseAttributes(m[1]);
-      if (isDcconAttributes("video", attrs)) continue;
-      push(attrs["data-src"]);
-    }
   }
   // DCinside: prefer genuinely uploaded post images (viewimage.php) when present.
   if (dcinside) {
@@ -2651,11 +2672,15 @@ function imageDescription(item, animated, sheet, info) {
 
 async function loadImages(items, {
   baseUrl, referer, animation = "frames", maxFrames = ANIMATION_DEFAULT_FRAMES, signal,
-  pixelBudget = ANIMATION_PIXEL_BUDGET,
-} = /** @type {{ baseUrl?: string, referer?: string, animation?: string, maxFrames?: number, signal?: AbortSignal, pixelBudget?: number }} */ ({})) {
+  pixelBudget = ANIMATION_PIXEL_BUDGET, maxSheets = Infinity,
+} = /** @type {{ baseUrl?: string, referer?: string, animation?: string, maxFrames?: number, signal?: AbortSignal, pixelBudget?: number, maxSheets?: number }} */ ({})) {
   const notes = [];
-  const limiter = createLimiter(3);
-  const downloads = await Promise.all((items || []).map((item) => limiter.run(async () => {
+  const entries = [];
+  let remainingPixels = pixelBudget;
+  let sheetsLeft = maxSheets;
+  let totalBytes = 0;
+
+  const download = async (item) => {
     if (!isSafeFetchUrl(item.url)) return { item, error: `비공개/유효하지 않은 이미지 URL 생략: ${item.url}` };
     try {
       const res = await fetchWithSafeRedirects(item.url, {
@@ -2672,23 +2697,24 @@ async function loadImages(items, {
     } catch (error) {
       return { item, error: `이미지 로드 실패(${error?.name === "AbortError" ? "timeout" : "error"}): ${item.url}` };
     }
-  })));
+  };
 
-  const entries = [];
-  let remainingPixels = pixelBudget;
-  let totalBytes = 0;
-  for (const download of downloads) {
-    const { item } = download;
-    if (download.error) { notes.push(download.error); entries.push({ item, note: download.error }); continue; }
-    const source = download.bytes;
-    const mime = sniffImageMime(source) || (IMAGE_SUPPORTED_MIME_RE.test(download.headerMime) ? download.headerMime : "");
+  const skip = (item, reason, note = `${reason}: ${item.url}`) => { notes.push(note); entries.push({ item, note: reason }); };
+
+  // Budgets are spent in item order, and only the output is kept: the source bytes are
+  // released as soon as an item is processed.
+  const processDownload = async (downloaded) => {
+    const { item } = downloaded;
+    if (downloaded.error) { notes.push(downloaded.error); entries.push({ item, note: downloaded.error }); return; }
+    const source = downloaded.bytes;
+    const mime = sniffImageMime(source) || (IMAGE_SUPPORTED_MIME_RE.test(downloaded.headerMime) ? downloaded.headerMime : "");
     if (!mime) {
-      const reason = /video\/mp4/i.test(download.headerMime) ? "MP4는 이미지 블록으로 보낼 수 없음" : `미지원/비이미지(${download.headerMime || "unknown"})`;
-      notes.push(`${reason}: ${item.url}`); entries.push({ item, note: reason }); continue;
+      skip(item, /video\/mp4/i.test(downloaded.headerMime) ? "MP4는 이미지 블록으로 보낼 수 없음" : `미지원/비이미지(${downloaded.headerMime || "unknown"})`);
+      return;
     }
-    if (download.truncated || (mime !== "image/gif" && source.length > IMAGE_MAX_BYTES)) {
-      const reason = `용량 초과(${Math.round((mime === "image/gif" ? ANIMATION_MAX_SOURCE_BYTES : IMAGE_MAX_BYTES) / 1024)}KB+)`;
-      notes.push(`${reason}: ${item.url}`); entries.push({ item, note: reason }); continue;
+    if (downloaded.truncated || (mime !== "image/gif" && source.length > IMAGE_MAX_BYTES)) {
+      skip(item, `용량 초과(${Math.round((mime === "image/gif" ? ANIMATION_MAX_SOURCE_BYTES : IMAGE_MAX_BYTES) / 1024)}KB+)`);
+      return;
     }
 
     let output = source;
@@ -2702,13 +2728,17 @@ async function loadImages(items, {
       // so check both up front instead of overshooting on a large GIF.
       const firstTwo = gifInfo.frames.slice(0, 2).reduce((sum, frame) => sum + frame.width * frame.height, 0);
       const affordable = firstTwo <= remainingPixels;
-      if (affordable) sheet = await buildGifFrameSheet(source, { maxFrames, pixelBudget: remainingPixels });
+      if (affordable && sheetsLeft > 0) sheet = await buildGifFrameSheet(source, { maxFrames, pixelBudget: remainingPixels });
       if (sheet) {
         output = sheet.png;
         outputMime = sheet.mimeType;
         remainingPixels = Math.max(0, remainingPixels - sheet.decodedPixels);
+        sheetsLeft--;
       } else {
-        note = `${affordable ? "장면 시트를 만들지 못함" : "프레임 예산 소진"}: 원본 GIF라 첫 프레임만 보일 수 있음`;
+        const reason = !affordable ? "프레임 예산 소진"
+          : sheetsLeft <= 0 ? `장면 시트 한도(호출당 ${maxSheets}개) 초과, perplexity_fetch_image로 받을 수 있음`
+            : "장면 시트를 만들지 못함";
+        note = `${reason}: 원본 GIF라 첫 프레임만 보일 수 있음`;
         notes.push(`${note}: ${item.url}`);
       }
     } else if (!animated && ["webp", "apng"].includes(detectAnimation(source))) {
@@ -2717,12 +2747,12 @@ async function loadImages(items, {
     }
     if (output === source && source.length > IMAGE_MAX_BYTES) {
       // Large GIFs are accepted only so they can be re-encoded; never forward one unconverted.
-      const reason = `용량 초과(${Math.round(IMAGE_MAX_BYTES / 1024)}KB+), 장면 시트 없이 원본을 보낼 수 없음`;
-      notes.push(`${reason}: ${item.url}`); entries.push({ item, note: reason }); continue;
+      skip(item, `용량 초과(${Math.round(IMAGE_MAX_BYTES / 1024)}KB+), 장면 시트 없이 원본을 보낼 수 없음`);
+      return;
     }
     if (totalBytes + output.length > IMAGE_TOTAL_MAX_BYTES) {
-      const reason = "이미지 총 용량 한도 도달, 이후 생략";
-      notes.push(reason); entries.push({ item, note: reason }); continue;
+      skip(item, "이미지 총 용량 한도 도달, 이후 생략", "이미지 총 용량 한도 도달, 이후 생략");
+      return;
     }
     totalBytes += output.length;
     const info = compactObject({
@@ -2738,14 +2768,35 @@ async function loadImages(items, {
       truncated: sheet ? sheet.truncated : undefined,
       covered_ms: sheet ? sheet.coveredMs : undefined,
     });
-    const desc = imageDescription(item, animated, !!sheet, info);
-    let caption = desc;
+    let caption = imageDescription(item, animated, !!sheet, info);
     if (sheet) {
       caption += `\n장면 순서: 왼쪽→오른쪽, 위→아래(칸마다 번호). 시각: ${info.frame_times_ms.map((time) => `${(time / 1000).toFixed(2)}s`).join(", ")}`;
       if (sheet.truncated) caption += `. 프레임 예산 때문에 앞 ${(sheet.coveredMs / 1000).toFixed(2)}초까지만 들어 있습니다.`;
     }
     entries.push({ item, block: { type: "image", data: arrayBufferToBase64(output), mimeType: outputMime }, info, caption, note });
-  }
+  };
+
+  // Three downloads run at once, but each one holds its limiter slot until it has been
+  // processed in item order, so at most three source images are in memory. The limiter is
+  // FIFO, so the next item to process always already holds a slot.
+  const limiter = createLimiter(3);
+  let turn = Promise.resolve();
+  await Promise.all((items || []).map((item) => {
+    let release;
+    const previous = turn;
+    turn = new Promise((resolve) => { release = resolve; });
+    return limiter.run(async () => {
+      const downloaded = await download(item);
+      await previous;
+      try {
+        await processDownload(downloaded);
+      } catch {
+        skip(item, "이미지 처리 실패");
+      } finally {
+        release();
+      }
+    });
+  }));
   return { entries, notes };
 }
 
@@ -6329,32 +6380,38 @@ async function fetchAndFormat(url, apiKey, opts = {}) {
   let imageContent = [];
   const imageBudget = Math.min(IMAGE_FETCH_BUDGET_MS, TOOL_DEADLINE_MS - (Date.now() - toolStart));
   const pageInfo = paginateText(result.text || "", Math.min(opts.max_chars ?? FETCH_MAX_CHARS_DEFAULT, FETCH_MAX_CHARS_LIMIT), opts.page ?? 1);
-  const pageDcconIds = [...pageInfo.text.matchAll(/\[디시콘 (D\d+)/g)].map((match) => match[1]);
+  const pageDcconIds = dcconIdsInText(pageInfo.text);
   const dcconById = new Map((result.dccons || []).map((item) => [item.id, item]));
   const selectedIds = [];
   if ((opts.page ?? 1) === 1) for (const item of result.dccons || []) if (item.source === "body") selectedIds.push(item.id);
   for (const id of pageDcconIds) if (!selectedIds.includes(id)) selectedIds.push(id);
+  // Only the dccons this page shows are candidates; the rest of the post belongs to other pages.
+  const pageDccons = selectedIds.map((id) => dcconById.get(id)).filter(Boolean);
   const dcconItems = opts.include_dccons
-    ? selectedIds.map((id) => dcconById.get(id)).filter((item) => item?.url).slice(0, opts.max_dccons ?? DCCON_DEFAULT_MAX)
+    ? pageDccons.filter((item) => item.url).slice(0, opts.max_dccons ?? DCCON_DEFAULT_MAX)
     : [];
   const items = [
     ...(opts.include_images ? (result.imageUrls || []).map((imageUrl) => ({ url: imageUrl, kind: "content" })) : []),
     ...dcconItems.map((item) => ({ url: item.url, kind: "dccon", dccon_id: item.id, title: item.title })),
   ];
-  const unattachedDccons = (result.dccons || []).filter((item) => !dcconItems.some((attached) => attached.id === item.id));
+  const attachedDcconIds = new Set();
   if (items.length && imageBudget < 2_000) {
     text += "\n\n[이미지 첨부 생략: 시간 예산 부족]";
   } else if (items.length) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), imageBudget);
     try {
-      const loaded = await loadImages(items, { baseUrl: result.finalUrl || url, signal: controller.signal, animation: opts.animation });
+      const loaded = await loadImages(items, {
+        baseUrl: result.finalUrl || url, signal: controller.signal, animation: opts.animation,
+        maxSheets: ANIMATION_MAX_SHEETS_PER_FETCH,
+      });
       const successful = loaded.entries.filter((entry) => entry.block);
+      for (const entry of successful) if (entry.item.dccon_id) attachedDcconIds.add(entry.item.dccon_id);
       imageContent = successful.flatMap((entry, index) => [{ type: "text", text: `Image ${index + 1}/${successful.length}: ${entry.caption}` }, entry.block]);
       if (successful.length) {
         result.images = successful.map((entry) => entry.info);
         const sources = successful.map((entry, index) => `- Image ${index + 1}: ${entry.caption.split("\n")[0]}: ${entry.item.url}`).join("\n");
-        text += `\n\n[첨부 이미지 ${successful.length}개, 멀티모달 모델이 직접 확인 가능${loaded.notes.length ? `; 일부 생략: ${loaded.notes.slice(0, 2).join(" | ")}` : ""}]\n${sources}`;
+        text += `\n\n[첨부 이미지 ${successful.length}개, 멀티모달 모델이 직접 확인 가능${loaded.notes.length ? `; 참고: ${loaded.notes.slice(0, 2).join(" | ")}` : ""}]\n${sources}`;
       } else if (loaded.notes.length) {
         text += `\n\n[이미지 첨부 실패: ${loaded.notes.slice(0, 3).join(" | ")}]`;
       }
@@ -6364,6 +6421,7 @@ async function fetchAndFormat(url, apiKey, opts = {}) {
   }
   // The list points image-capable callers at perplexity_fetch_image; text-only callers already
   // see each dccon's title in the markers.
+  const unattachedDccons = pageDccons.filter((item) => !attachedDcconIds.has(item.id));
   if (opts.include_dccons && unattachedDccons.length) {
     const visible = unattachedDccons.slice(0, 30);
     text += `\n\n[첨부하지 않은 디시콘 ${unattachedDccons.length}개, perplexity_fetch_image에 URL을 넘기면 받을 수 있음]\n${visible.map((item) => `- ${item.id}${item.title ? ` 「${item.title}」` : ""}: ${item.url || item.mp4_url || "(MP4만 있음)"}`).join("\n")}`;
@@ -6983,6 +7041,7 @@ export {
   extractDcinsideEsno,
   extractDcconRefs,
   createDcconRegistry,
+  dcconIdsInText,
   dcinsideCommentMemoToText,
   formatDcinsideComments,
   dcinsideIdNo,
