@@ -113,7 +113,7 @@
       }
       const lines = rows
         .filter((row) => styleOf(row)?.display !== "none")
-        .map((row) => `| ${Array.from(row.cells, (cell) => tidy(children(cell, context)).replace(/[\s\uE007]*[\n\uE007][\s\uE007]*/g, " / ").replace(/\|/g, "\\|")).join(" | ")} |`);
+        .map((row) => `| ${Array.from(row.cells, (cell) => tidy(children(cell, context)).replace(/[\s\uE007]*[\n\uE007][\s\uE007]*/g, " / ").replace(/[\\|]/g, "\\$&")).join(" | ")} |`);
       if (lines.length > 1) lines.splice(1, 0, `|${" --- |".repeat(rows[0].cells.length)}`);
       const caption = node.caption ? `${oneLine(node.caption.textContent)}\n` : "";
       return PARAGRAPH + caption + lines.join("\n") + PARAGRAPH;
