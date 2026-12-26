@@ -22,4 +22,11 @@
 
 ## 개발
 
-소스는 [`cli/`](../../cli)에 있습니다. 직접 빌드한 파일을 쓰려면 `WEBREAD_BIN`에 경로를 지정하십시오. 배포할 때는 `plugin.json`과 `bin/webread`의 버전을 함께 올리고 `webread-v<버전>` 태그를 푸시합니다.
+소스는 [`cli/`](../../cli)에 있습니다. 직접 빌드한 파일을 쓰려면 `WEBREAD_BIN`에 경로를 지정하십시오.
+
+### 배포
+
+1. `plugin.json`과 `bin/webread`의 버전을 함께 올려 main에 머지하십시오. 첫 배포라면 그대로 두십시오.
+2. GitHub 저장소의 Actions에서 [webread](https://github.com/115dkk/pplx-custom-mcp/actions/workflows/webread.yml)를 열고 'Run workflow'를 누르십시오. 브랜치는 main이어야 합니다.
+
+시험을 통과하면 태그와 릴리스가 만들어집니다. `webread-v<버전>` 태그를 직접 푸시해도 됩니다.
