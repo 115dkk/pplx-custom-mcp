@@ -1,6 +1,7 @@
 node_modules/
 .wrangler/
 dist/
+web-ext-artifacts/
 coverage/
 
 # Local secrets — never commit

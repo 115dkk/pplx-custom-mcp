@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>글 넘기기</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="reader.css">
+<script type="module" src="reader.js"></script>
+</head>
+<body>
+<main id="app" hidden>
+  <header>
+    <h1 id="title"></h1>
+    <a id="source" target="_blank" rel="noreferrer noopener"></a>
+  </header>
+
+  <section aria-label="글">
+    <div class="tabs" role="radiogroup" aria-label="가져올 범위">
+      <label id="tab-selection"><input type="radio" name="view" value="selection"><span>선택한 부분</span></label>
+      <label><input type="radio" name="view" value="main"><span>본문</span></label>
+      <label><input type="radio" name="view" value="whole"><span>화면 전체</span></label>
+    </div>
+    <textarea id="text" readonly aria-label="정리한 글" spellcheck="false"></textarea>
+    <div class="line">
+      <span id="count"></span>
+      <label class="check"><input type="checkbox" id="links" checked><span>링크 주소 포함</span></label>
+    </div>
+    <div class="actions">
+      <button id="copy" class="primary" type="button">글 복사</button>
+      <button id="save" type="button">파일로 저장</button>
+    </div>
+    <details id="split">
+      <summary>길어서 붙지 않으면 나눠 복사</summary>
+      <div id="parts" class="parts"></div>
+    </details>
+  </section>
+
+  <section id="media" aria-labelledby="media-title">
+    <h2 id="media-title"></h2>
+    <p id="media-help">글에 적힌 번호를 붙여 큰 이미지로 모읍니다. 많으면 여러 장으로 나눕니다. 움직이는 이미지는 장면을 나눠 넣습니다.</p>
+    <p id="media-permission">처음 한 번은 이미지를 받기 위한 사이트 접근 권한을 묻습니다.</p>
+    <div class="actions">
+      <button id="collect" type="button">이미지 모으기</button>
+      <button id="cancel" type="button" hidden>멈추기</button>
+    </div>
+    <progress id="progress" hidden></progress>
+    <div id="sheets"></div>
+    <details id="failed" hidden>
+      <summary></summary>
+      <ul></ul>
+    </details>
+  </section>
+</main>
+<main id="error" hidden>
+  <h1>이 페이지는 읽을 수 없습니다</h1>
+  <p id="error-help"></p>
+  <p id="error-detail" class="quiet"></p>
+</main>
+<div id="status" role="status"></div>
+</body>
+</html>

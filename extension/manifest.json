@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "글 넘기기",
+  "version": "1.0.0",
+  "description": "보고 있는 페이지의 글과 이미지를 요약 없이 정리해 AI 채팅에 붙여 넣을 수 있게 합니다.",
+  "homepage_url": "https://github.com/115dkk/pplx-custom-mcp",
+  "icons": { "48": "icon.svg", "96": "icon.svg" },
+  "action": { "default_title": "글 넘기기", "default_icon": "icon.svg" },
+  "background": { "scripts": ["background.js"] },
+  "permissions": ["activeTab", "scripting", "storage", "clipboardWrite", "declarativeNetRequestWithHostAccess"],
+  "optional_host_permissions": ["<all_urls>"],
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; connect-src http: https: data:; img-src 'self' blob: data:; media-src blob:; object-src 'none'"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "page-to-ai@115dkk.github.io",
+      "strict_min_version": "142.0",
+      "data_collection_permissions": { "required": ["none"] }
+    },
+    "gecko_android": { "strict_min_version": "142.0" }
+  }
+}
