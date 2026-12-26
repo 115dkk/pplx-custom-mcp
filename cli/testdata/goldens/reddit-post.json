@@ -1,0 +1,24 @@
+{
+  "url": "https://www.reddit.com/r/programming/comments/1abcdef/i_replaced_a_headless_browser/",
+  "title": "I replaced a headless browser with 400 lines of fetch logic",
+  "author": "u/quietcompiler",
+  "body": [
+    "We were running Puppeteer just to scrape a handful of pages.",
+    "After watching the network tab, most of the \"JS-only\" content was a single XHR away. Replicating those calls cut our p95 from 9s to 380ms and let the whole thing run on a free Worker.",
+    "Details in the [writeup](https://example.com/writeup)."
+  ],
+  "comments": [
+    {
+      "author": "u/netgazer",
+      "text": "This works until the site rotates its token format. Ask me how I know."
+    },
+    {
+      "author": "u/quietcompiler",
+      "text": "Fair. We pin the token extraction to three separate regexes and fall back to the desktop page."
+    }
+  ],
+  "links": [
+    "https://example.com/writeup"
+  ],
+  "dccons": []
+}

@@ -93,6 +93,14 @@ Worker의 직접 fetch는 `robots.txt`를 요청하거나 적용하지 않습니
 
 북마크를 쓰기 어려운 안드로이드와 이미지까지 넘겨야 하는 글에 씁니다. 모든 사이트에서 동작하며, 설치와 사용법은 [`extension/README.md`](extension/README.md)에 있습니다.
 
+### Claude Code 플러그인 (`plugins/webread`)
+
+MCP 서버 없이 에이전트의 컨테이너에서 직접 읽습니다. 글과 댓글, 이미지를 요약 없이 파일로 저장합니다. 자세한 내용은 [`plugins/webread/README.md`](plugins/webread/README.md)에 있습니다.
+
+```
+/plugin install webread --marketplace 115dkk/pplx-custom-mcp
+```
+
 ### 시간 예산
 
 MCP 클라이언트는 도구 호출 하나를 60초 안팎에서 끊습니다. 그래서 fetch 한 건은 직접 시도와 모든 폴백을 합쳐 40초, 도구 호출 하나는 이미지 수집까지 합쳐 50초 안에 끝나도록 단계마다 남은 시간으로 타임아웃을 정하고, 시간이 모자란 단계는 경고를 남기고 건너뜁니다. 연결 자체가 응답하지 않으면 다른 UA로 바꿔도 소용이 없으므로 첫 타임아웃에서 직접 시도를 멈추고 폴백으로 넘어갑니다. Perplexity API의 429는 `Retry-After` 또는 지수 백오프로 두 번까지 다시 시도합니다. `debug=true`이면 단계별 소요 시간(`stages:`)이 함께 나옵니다.

@@ -1,0 +1,37 @@
+{
+  "url": "https://gall.dcinside.com/board/view/?id=programming&no=1234567",
+  "title": "[일반] 워커로 MCP 서버 올린 후기",
+  "author": "익명개발자",
+  "body": [
+    "클라우드플레어 워커에 MCP 서버를 얹어봤는데 무료 티어로도 충분히 돌아간다.",
+    "헤드리스 브라우저 없이 정적 응답만 긁어서 본문을 뽑는 구조라 콜드 스타트가 거의 없다.",
+    "설정은 [공식 문서](<https://developers.cloudflare.com/workers/>) 를 보고 그대로 따라 했다."
+  ],
+  "comments": [
+    {
+      "author": "댓글러하나",
+      "depth": 0,
+      "text": "오 이거 나도 주말에 해봐야겠다"
+    },
+    {
+      "author": "고정닉",
+      "depth": 0,
+      "text": "[디시콘 D1]"
+    },
+    {
+      "author": "댓글러둘",
+      "depth": 1,
+      "text": "무료 티어 한도는 조심해라 하루 10만 요청 넘으면 과금된다"
+    }
+  ],
+  "links": [
+    "https://developers.cloudflare.com/workers/"
+  ],
+  "dccons": [
+    {
+      "id": "D1",
+      "title": "ㅋㅋ루삥뽕",
+      "url": "https://dcimg1.dcinside.com/dccon.php?no=aabb"
+    }
+  ]
+}

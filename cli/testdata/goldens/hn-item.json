@@ -1,0 +1,25 @@
+{
+  "url": "https://news.ycombinator.com/item?id=9007",
+  "title": "Comment by vlad",
+  "author": "vlad",
+  "body": [
+    "Story: https://news.ycombinator.com/item?id=8863",
+    "This is the [comment body](<https://news.ycombinator.com/item?id=8863>) ."
+  ],
+  "comments": [
+    {
+      "author": "alice",
+      "depth": 0,
+      "text": "Top reply"
+    },
+    {
+      "author": "bob",
+      "depth": 1,
+      "text": "Nested reply \n  second line"
+    }
+  ],
+  "links": [
+    "https://news.ycombinator.com/item?id=8863"
+  ],
+  "dccons": []
+}

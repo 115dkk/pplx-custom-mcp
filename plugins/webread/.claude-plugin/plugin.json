@@ -1,0 +1,10 @@
+{
+  "name": "webread",
+  "version": "0.1.0",
+  "description": "Saves the full text, comments and images of web pages to files the agent reads itself.",
+  "author": { "name": "115dkk", "url": "https://github.com/115dkk" },
+  "homepage": "https://github.com/115dkk/pplx-custom-mcp",
+  "repository": "https://github.com/115dkk/pplx-custom-mcp",
+  "license": "MIT",
+  "keywords": ["web", "fetch", "search", "korean", "forums"]
+}

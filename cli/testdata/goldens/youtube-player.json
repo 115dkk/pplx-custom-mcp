@@ -1,0 +1,13 @@
+{
+  "url": "https://www.youtube.com/watch?v=abc123",
+  "title": "Fixture Video",
+  "author": "Fixture Channel",
+  "body": [
+    "Description with { braces }, an escaped quote: \"yes\", and literal }; plus https://example.com/video"
+  ],
+  "comments": [],
+  "links": [
+    "https://example.com/video"
+  ],
+  "dccons": []
+}
