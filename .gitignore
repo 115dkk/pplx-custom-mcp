@@ -16,3 +16,7 @@ coverage/
 .idea/
 .DS_Store
 Thumbs.db
+
+# webread build output
+/out/
+/cli/cli

@@ -1,0 +1,99 @@
+name: webread
+
+# The Go command-line reader and its plugin. Kept apart from ci.yml so that it
+# neither delays nor blocks the Worker deployment.
+#
+# macOS binaries are cross-compiled and published, but no macOS runner is used:
+# those runners are too scarce to make them a required check.
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["webread-v*"]
+    paths: ["cli/**", "plugins/**", ".claude-plugin/**", "test/fixtures/**", ".github/workflows/webread.yml"]
+  pull_request:
+    paths: ["cli/**", "plugins/**", ".claude-plugin/**", "test/fixtures/**", ".github/workflows/webread.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: webread-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  test:
+    name: webread tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: cli
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: cli/go.mod
+          cache-dependency-path: cli/go.sum
+      - name: Check formatting
+        if: runner.os == 'Linux'
+        run: test -z "$(gofmt -l .)" || { gofmt -d .; exit 1; }
+      - run: go vet ./...
+      - run: go test ./...
+
+  build:
+    name: webread binaries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: cli/go.mod
+          cache-dependency-path: cli/go.sum
+      - name: Check that every version matches
+        run: |
+          version=$(jq -r .version plugins/webread/.claude-plugin/plugin.json)
+          grep -qx "VERSION=$version" plugins/webread/bin/webread
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then test "$GITHUB_REF_NAME" = "webread-v$version"; fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Build
+        working-directory: cli
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p ../out
+          for target in linux/amd64 linux/arm64 windows/amd64 windows/arm64 darwin/amd64 darwin/arm64; do
+            os=${target%/*} arch=${target#*/} ext=
+            if [ "$os" = windows ]; then ext=.exe; fi
+            GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "../out/webread_${VERSION}_${os}_${arch}$ext" .
+          done
+          cd ../out && sha256sum webread_* > checksums.txt && cat checksums.txt
+      - name: Run the launcher against the built binary
+        run: WEBREAD_BIN="$PWD/out/webread_${VERSION}_linux_amd64" plugins/webread/bin/webread version
+      - uses: actions/upload-artifact@v6
+        with:
+          name: webread
+          path: out/
+          if-no-files-found: error
+
+  release:
+    name: Publish webread
+    if: github.ref_type == 'tag'
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: webread
+          path: out
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" out/* --verify-tag --title "$GITHUB_REF_NAME" --generate-notes --latest=false

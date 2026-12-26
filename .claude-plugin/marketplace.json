@@ -1,0 +1,14 @@
+{
+  "name": "115dkk-webread",
+  "owner": { "name": "115dkk", "url": "https://github.com/115dkk" },
+  "description": "Read web pages in full from the shell, without a summarizing step in between.",
+  "plugins": [
+    {
+      "name": "webread",
+      "source": "./plugins/webread",
+      "description": "Saves the full text, comments and images of web pages to files the agent reads itself. Handles forums, wikis, news and Korean communities.",
+      "category": "research",
+      "keywords": ["web", "fetch", "search", "korean", "forums"]
+    }
+  ]
+}

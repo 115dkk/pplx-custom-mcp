@@ -1,0 +1,20 @@
+{
+  "url": "https://stackoverflow.com/questions/100/example",
+  "title": "How to use <example>?",
+  "author": "Question & Author",
+  "body": [
+    "Question body ."
+  ],
+  "comments": [
+    {
+      "author": "Top User",
+      "text": "Accepted answer."
+    },
+    {
+      "author": "Linked User",
+      "text": "Linked answer."
+    }
+  ],
+  "links": [],
+  "dccons": []
+}

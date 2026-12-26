@@ -1,0 +1,18 @@
+{
+  "url": "https://example.com/blog/no-headless",
+  "title": "Why we stopped shipping a headless browser",
+  "author": "J. Rivera",
+  "body": [
+    "Why we stopped shipping a headless browser",
+    "Our scraper spent most of its runtime waiting for a browser to boot, and almost none of it reading the page we actually wanted.",
+    "The content we called \"JavaScript-only\" was, in nearly every case, one documented XHR away. Replaying that request directly removed the browser from the critical path entirely.",
+    "The full migration notes are in the [migration writeup](<https://example.com/blog/migration-notes>) , and the benchmark harness lives in the [repository](<https://example.com/repo>) .",
+    "Cookie consent and newsletter prompts are not part of the article and should never appear in extracted text."
+  ],
+  "comments": [],
+  "links": [
+    "https://example.com/blog/migration-notes",
+    "https://example.com/repo"
+  ],
+  "dccons": []
+}

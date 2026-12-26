@@ -1,0 +1,20 @@
+{
+  "url": "https://www.reddit.com/r/testing/comments/1fp5gut/archive_fixture/",
+  "title": "Archive fixture post",
+  "author": "u/archivist",
+  "body": [
+    "Archived post body"
+  ],
+  "comments": [
+    {
+      "author": "u/first",
+      "text": "Archived comment"
+    },
+    {
+      "author": "u/second",
+      "text": "Nested archive reply"
+    }
+  ],
+  "links": [],
+  "dccons": []
+}

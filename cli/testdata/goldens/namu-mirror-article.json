@@ -1,0 +1,25 @@
+{
+  "url": "https://namu.wiki/w/거울%20시험",
+  "title": "거울 시험",
+  "body": [
+    "[1.](<https://namu.wiki/w/거울%20시험#toc>) 첫 문단",
+    "거울 본문의 독특한 시작 문장이다.",
+    "위키 블록에서 보존되는 한 줄",
+    "int main() {",
+    "const markers = \"[[code|must stay]] }}}\";",
+    "}",
+    "인라인 지시문 뒤 보존문 그리고 표시 이름, 단일 링크, 굵은 말, 기울인 말.",
+    "[내부 문서](<https://namu.wiki/w/내부%20문서>) 도 참고한다.",
+    "[2.](<https://namu.wiki/w/거울%20시험#toc>) 둘째 문단",
+    "각주를 보존한다 [1](<https://namu.wiki/w/거울%20시험#fn-1>) .",
+    "[1](<https://namu.wiki/w/거울%20시험#rfn-1>) 거울 각주의 독특한 설명."
+  ],
+  "comments": [],
+  "links": [
+    "https://namu.wiki/w/거울%20시험#toc",
+    "https://namu.wiki/w/내부%20문서",
+    "https://namu.wiki/w/거울%20시험#fn-1",
+    "https://namu.wiki/w/거울%20시험#rfn-1"
+  ],
+  "dccons": []
+}
