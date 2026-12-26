@@ -1,7 +1,7 @@
 // createServer() returns an MCP SDK v1 server; agents >=0.31 serves those only via the legacy handler.
 import { createLegacyMcpHandler } from "agents/mcp";
 import { createServer, VERSION } from "./index.js";
-
+import { clipperResponse } from "./clipper.js";
 // ── Workers fetch handler ───────────────────────────────────────────
 
 export default {
@@ -27,7 +27,7 @@ export default {
       });
     }
 
-    if (!isMcpPath) return new Response("Not found", { status: 404 });
+    if (!isMcpPath) return clipperResponse(request, url) ?? new Response("Not found", { status: 404 });
     if (!["GET", "POST", "DELETE"].includes(request.method)) {
       return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, POST, DELETE, OPTIONS" } });
     }
