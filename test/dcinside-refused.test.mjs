@@ -9,6 +9,7 @@ import { installFetch, OFFLINE } from "./helpers/harness.mjs";
 
 const POST = "https://gall.dcinside.com/board/view/?id=programming&no=1";
 const page = (title) => `<html><head><title>${title}</title></head><body><noscript>Enable JavaScript and cookies to continue</noscript></body></html>`;
+const isDcinside = (url) => ["gall.dcinside.com", "m.dcinside.com"].includes(new URL(url).hostname);
 const FALLBACKS_EMPTY = [
   { url: "https://api.perplexity.ai/", body: '{"output":[],"results":[]}', headers: { "content-type": "application/json" } },
   { url: "https://archive.org/", body: '{"archived_snapshots":{}}', headers: { "content-type": "application/json" } },
@@ -17,10 +18,10 @@ const FALLBACKS_EMPTY = [
 
 for (const title of ["Just a moment...", "Attention Required! | Cloudflare"]) {
   test(`dcinside refused (${title}): one request, no challenge text, actionable guidance`, async () => {
-    const stub = installFetch([{ url: /dcinside\.com/, status: 403, body: page(title) }, ...FALLBACKS_EMPTY]);
+    const stub = installFetch([{ url: isDcinside, status: 403, body: page(title) }, ...FALLBACKS_EMPTY]);
     try {
       const result = await fetchPageWithFallbacks(POST, "pplx-test", { ...OFFLINE });
-      assert.equal(stub.matching("dcinside.com/board").filter((c) => /^https:\/\/(gall|m)\.dcinside/.test(c.url)).length, 1);
+      assert.equal(stub.calls.filter((c) => isDcinside(c.url)).length, 1);
       assert.equal(result.ok, false);
       assert.equal(result.source, "none");
       assert.deepEqual(result.meta, {});
@@ -34,7 +35,7 @@ for (const title of ["Just a moment...", "Attention Required! | Cloudflare"]) {
 }
 
 test("dcinside: an ordinary 403 still tries the mobile URL", async () => {
-  const stub = installFetch([{ url: /^https:\/\/(gall|m)\.dcinside\.com/, status: 403, body: page("오류") }, ...FALLBACKS_EMPTY]);
+  const stub = installFetch([{ url: isDcinside, status: 403, body: page("오류") }, ...FALLBACKS_EMPTY]);
   try {
     await fetchPageWithFallbacks(POST, "pplx-test", { ...OFFLINE });
     assert.ok(stub.calls.some((c) => c.url.startsWith("https://m.dcinside.com/")));
