@@ -1474,6 +1474,14 @@ function looksBlocked(status, body, pageUrl = "") {
   );
 }
 
+// Cloudflare's own challenge or block page, as opposed to anything the site
+// wrote. Its title and noscript text say nothing about the requested document.
+function isCloudflareInterstitial(status, body) {
+  if (![403, 429, 503].includes(status)) return false;
+  const title = String(body || "").slice(0, BLOCK_SCAN_SOURCE_LIMIT).match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] || "";
+  return /^\s*(?:just a moment|attention required!\s*\|\s*cloudflare)/i.test(title);
+}
+
 function hasMeaningfulHtmlContent(html, text) {
   if (text.length >= SPA_SHELL_THRESHOLD) return true;
   if (text.length < 40) return false;
@@ -4335,7 +4343,18 @@ const DEGRADATION_TEXT = {
   },
 };
 
+// The caller is a model, so a refusal has to say what is still possible.
+const DCINSIDE_REFUSED_TEXT = [
+  "[디시인사이드가 자동 접근을 거부해 본문을 가져오지 못했습니다(Cloudflare 검사 페이지). 삭제된 글이라는 뜻은 아닙니다.]",
+  "",
+  "- 같은 URL을 바로 다시 요청하지 마십시오.",
+  "- 이 글이 꼭 필요하면 사용자에게 브라우저로 열어 본문을 붙여 넣거나 화면을 캡처해 달라고 요청하십시오.",
+  "- 주제에 관한 반응이면 충분할 때는 perplexity_search에 auto_source_profile=false를 주고 다른 커뮤니티까지 검색하십시오.",
+  "- 읽지 못한 글의 내용을 추측해서 답하지 마십시오.",
+].join("\n");
+
 function failureText(flags, status) {
+  if (flags.dcinsideRefused) return DCINSIDE_REFUSED_TEXT;
   switch (degradationCause(flags)) {
     case "steamAgeGate":
       return `[경고: Steam 성인 연령 확인 감지(HTTP ${status}) + Perplexity 폴백 실패, 본문 추출 실패]`;
@@ -5240,8 +5259,9 @@ async function resolveExhaustedFetch({ url, apiKey, opts, warnings, attemptTotal
   }
 
   // Compute meta once; both remaining paths and the tool handler reuse it.
-  const meta = last.body ? extractMetadata(last.body) : {};
-  const metaText = last.body
+  const interstitial = isCloudflareInterstitial(last.status, last.body);
+  const meta = last.body && !interstitial ? extractMetadata(last.body) : {};
+  const metaText = last.body && !interstitial
     ? [meta.title && `# ${meta.title}`, meta.description, meta.jsonLd, meta.noscript]
         .filter(Boolean).join("\n\n").trim()
     : "";
@@ -5361,6 +5381,7 @@ async function fetchPageWithFallbacks(url, apiKey, opts = {}) {
   let blockedSeen = false;
   let steamAgeGateSeen = false;
   let documentSeen = false;
+  let dcinsideRefused = false;
   let timedOutSeen = false;
   let directStageRecorded = false;
   const warnings = [];
@@ -5556,6 +5577,14 @@ async function fetchPageWithFallbacks(url, apiKey, opts = {}) {
         }
       }
 
+      // A refusal by Cloudflare is an answer about automated access, not about
+      // this User-Agent. Asking again under other names only adds load.
+      if (normalizedOpts.site_preset === "dcinside" && isCloudflareInterstitial(status, body)) {
+        blockedSeen = true;
+        dcinsideRefused = true;
+        break;
+      }
+
       if (looksBlocked(status, body, lastFinalUrl)) {
         blockedSeen = true;
         const challengeController = new AbortController();
@@ -5709,6 +5738,7 @@ async function fetchPageWithFallbacks(url, apiKey, opts = {}) {
         steamAgeGate: steamAgeGateSeen,
         document: documentSeen,
         timedOut: timedOutSeen,
+        dcinsideRefused,
       },
       deadline,
     }));
@@ -6152,6 +6182,9 @@ function suggestSearchAlternatives(opts) {
   if (!opts.search_language_filter?.length && /[가-힣]/.test(query)) suggestions.push("Add search_language_filter: [\"ko\"] for Korean-only material.");
   if (!opts.search_recency_filter && !opts.search_after_date_filter && /\b(latest|recent|today|202[5-9]|최신|최근)\b/i.test(query)) {
     suggestions.push("Add search_recency_filter or explicit date filters for time-sensitive queries.");
+  }
+  if (opts.search_domain_filter?.some((domain) => !domain.startsWith("-"))) {
+    suggestions.push("The index may hold nothing from the filtered domains. Retry with auto_source_profile=false and no search_domain_filter or source_profile to search other sites.");
   }
   if (query.length < 12) suggestions.push("Use more specific nouns, product names, model numbers, years, or exact communities.");
   return suggestions.slice(0, 4);
@@ -7097,6 +7130,7 @@ export {
   waybackOriginalUrl,
   sameDocument,
   isOpaqueSlug,
+  isCloudflareInterstitial,
   runSearch,
   performSearch,
   makeApiRequest,
