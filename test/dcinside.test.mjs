@@ -380,7 +380,7 @@ test("dcinside: a degraded fallback for a post is not cached while comments are 
     { url: "https://archive.org/wayback/available", body: JSON.stringify({ archived_snapshots: {} }),
       headers: { "content-type": "application/json" } },
     { url: (u) => /^https:\/\/(?:gall|m)\.dcinside\.com\//.test(u), status: 403,
-      body: "<html><head><title>Just a moment...</title></head><body>Access denied</body></html>" },
+      body: "<html><head><title>접근이 제한된 페이지</title></head><body>Access denied</body></html>" },
   ];
   let stub;
   try {

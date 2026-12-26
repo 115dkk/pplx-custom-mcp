@@ -140,6 +140,13 @@ test("search: an empty result set returns actionable suggestions instead of sile
   assert.ok(suggestSearchAlternatives({ query: "한국어 최신 소식" }).length > 0);
 });
 
+test("search: an empty domain-filtered search says how to drop the filter", () => {
+  const hint = /auto_source_profile=false/;
+  const { opts } = applySearchProfile({ query: "디시인사이드 갤러리 반응" });
+  assert.ok(suggestSearchAlternatives(opts).some((line) => hint.test(line)));
+  assert.ok(!suggestSearchAlternatives({ query: "디시인사이드 갤러리 반응", search_domain_filter: ["-reddit.com"] }).some((line) => hint.test(line)));
+});
+
 test("search: API errors surface rather than being swallowed", async () => {
   const stub = searchStub("rate limited", 429);
   try {

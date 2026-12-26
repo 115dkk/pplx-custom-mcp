@@ -48,7 +48,7 @@ URL 하나를 직접 가져와 본문을 정제해 돌려줍니다. 직접 경�
 
 | 사이트 | 하는 일 |
 |---|---|
-| DCinside | 모바일 URL 변환, `dcinside.app` UA, 로그인과 광고 리다이렉트 싱크 차단, 댓글 XHR 재현(광고 댓글 '댓글돌이' 제외), 본문 이미지와 움짤, 디시콘 자동 첨부 |
+| DCinside | 모바일 URL 변환, `dcinside.app` UA, 로그인과 광고 리다이렉트 싱크 차단, 댓글 XHR 재현(광고 댓글 '댓글돌이' 제외), 본문 이미지와 움짤, 디시콘 자동 첨부. Cloudflare 검사 페이지로 거부되면 UA를 바꿔 다시 요청하지 않고 폴백으로 넘어가며, 폴백도 실패하면 사용자에게 본문을 붙여 넣어 달라고 하는 등 AI가 할 수 있는 일을 안내 |
 | Reddit | HTML이 봇 검증에 걸리면 공개 `.json?raw_json=1`로 폴백, 본문+댓글 트리 추출. Reddit은 Worker·Perplexity·Wayback을 모두 막으므로, 글 URL이면 유료 호출 전에 Arctic Shift 공개 아카이브(무료, 점수·댓글은 수집 시점 기준)에서 같은 모양의 JSON을 받아 같은 추출기로 처리 |
 | Hacker News | HTML이 Worker에 419를 돌려주므로 항목(`/item?id=`)과 첫 페이지는 처음부터 Algolia 공식 API로 가져옴. 댓글 트리를 들여쓰기로 보존 |
 | Stack Exchange | Stack Overflow 등 Stack Exchange 계열 질문(`/questions/<id>`, `/q/`, `/a/`)은 Cloudflare 챌린지 대신 공식 API로 질문과 투표순 답변 10개를 가져옴. 키 없는 API 몫은 IP 단위라 Cloudflare 공유 출구에서 자주 소진되므로(`throttle_violation`), 그때는 질문 Atom 피드(질문과 최근 30개 항목의 답변 본문·점수)로 대체 |

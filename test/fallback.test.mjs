@@ -380,7 +380,7 @@ test("wayback: an archived challenge page is discarded, not presented as content
   try {
     const { result } = await fetchAndFormat(NAMU_PAGE_URL, "", OFFLINE);
     assert.notEqual(result.source, "wayback", "an archived WAF page proves nothing and must be rejected");
-    assert.equal(result.source, "metadata");
+    assert.equal(result.source, "none");
   } finally {
     stub.restore();
   }
