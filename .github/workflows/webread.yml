@@ -92,7 +92,7 @@ jobs:
           cd ../out && sha256sum webread_* > checksums.txt && cat checksums.txt
       - name: Run the launcher against the built binary
         run: WEBREAD_BIN="$PWD/out/webread_${VERSION}_linux_amd64" plugins/webread/bin/webread version
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
           name: webread
           path: out/
